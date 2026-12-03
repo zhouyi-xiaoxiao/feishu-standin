@@ -8,7 +8,7 @@
 import contextlib, datetime, json, os, signal, sqlite3, sys, threading, time, traceback, types
 from concurrent.futures import ThreadPoolExecutor
 
-from . import clock as clockmod, config, gate, notify, outbox, owner, scan, store, worker
+from . import __version__, clock as clockmod, config, gate, notify, outbox, owner, scan, store, update, worker
 from .lark import Lark
 
 BACKOFF_S, RUNTIME_DOWN_S, CONTEXT_N, ERRORS_ALERT = 600, 1800, 20, 3  # ERRORS_ALERT：run 连续出错几轮提醒机主
@@ -30,23 +30,24 @@ def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel
             stats["busy"] = True
         return 0
 
-def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None):
+def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec=lambda argv: os.execv(argv[0], argv)):
     """前台循环：每 tick_interval_s 开始一轮（上一轮没跑完就等它跑完，不叠加），每轮打印一行摘要。
     收到 SIGINT、SIGTERM、SIGHUP（关终端）：不再起新工人，终止在跑的（不计次），起草好的不发、存草稿（stopped），收尾后退出码 0。
-    rounds 只给测试用：跑满这么多轮就退出。"""
+    这一轮自动升级了：本轮结束后用 os.execv 换成新代码重新执行自己。rounds、reexec 只给测试用。"""
     clock, out = clock or clockmod.SystemClock(), out or sys.stdout
     try:
         config.require_ready(cfg)
     except config.ConfigError as e:
         out.write("%s\n" % e)
         return 2
-    lark, cancel, n, errs = lark or Lark.from_config(cfg), threading.Event(), 0, 0
+    lark, cancel, n, errs, stats, moved = lark or Lark.from_config(cfg), threading.Event(), 0, 0, {}, False
     handler = lambda signum, frame: cancel.set()  # noqa: E731  只置位；终止工人在主循环里做，不在信号处理里碰库
     old = {s: signal.signal(s, handler) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     out.write("前台运行：每 %d 秒一轮，Ctrl-C 或 SIGTERM 退出\n" % cfg.standin.tick_interval_s)
     out.flush()
     try:
-        while not cancel.is_set() and (rounds is None or n < rounds):
+        while not cancel.is_set() and (rounds is None or n < rounds) \
+                and not (moved := update.version_of(update.ROOT) != __version__):  # 别处（./standin update）换过代码
             n, t0 = n + 1, time.monotonic()
             stats, box = {}, {}
             th = threading.Thread(target=_one_round, args=(cfg, clock, lark, verbose, out, stats, cancel, box),
@@ -57,6 +58,8 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None):
             out.flush()
             if (errs := errs + 1 if box.get("error") else 0) == ERRORS_ALERT:  # 库可能就是病根：走本机兜底通知
                 notify.local_fallback(cfg, "standin run 连续 %d 轮出错：%s" % (errs, box["error"]), clock.now())
+            if stats.get("updated") and not cancel.is_set():
+                break
             if rounds is None or n < rounds:
                 cancel.wait(max(0.0, cfg.standin.tick_interval_s - (time.monotonic() - t0)))
     finally:
@@ -64,6 +67,10 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None):
             signal.signal(s, h)
     if cancel.is_set():
         out.write("收到退出信号，已退出\n")
+    elif stats.get("updated") or moved:  # 升级过了：换成新代码重新执行自己，参数照旧
+        out.write("已自动升级，用新版本重新启动\n")
+        out.flush()
+        reexec([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
     return 0
 
 def _one_round(cfg, clock, lark, verbose, out, stats, cancel, box):
@@ -113,7 +120,11 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
         return 2
     t0, stats, cancel = clock.now(), {} if stats is None else stats, cancel or threading.Event()
     try:
-        fresh = _commands(db, cfg, lark, clock, say)
+        if update.auto(db, cfg, clock, say).get("result") == "updated":  # 只在一轮的最开头；这一轮到此为止，下一轮用新代码
+            stats["updated"] = True
+            store.set_meta(db, "last_tick", clock.now())
+            return 0
+        fresh, hold = _commands(db, cfg, lark, clock, say), _no_bot_live(db, cfg, clock, say)
         if owner.stopped(cfg):
             say("已停机（STOP）：不派工人、不发送")
             stats["stopped"] = True
@@ -122,7 +133,7 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
             return 0
         for oid, state, note in outbox.reconcile(db, cfg, lark, clock):
             say("对账 #%d：%s（%s）" % (oid, state or "未定", note))
-        if fresh and not _wrong_bot(db, cfg, lark, clock, say):  # 读不到口令就不知道机主有没有发「停」：这一轮一条都不发
+        if fresh and not hold and not _wrong_bot(db, cfg, lark, clock, say):  # 读不到口令就不知道机主有没有发「停」：这一轮一条都不发
             _approvals(db, cfg, lark, clock, say, cancel)
         res = scan.scan(db, cfg, lark, clock)
         stats["new"] = res["new"]
@@ -134,7 +145,7 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
         if store.get_meta(db, "lark_unavailable_since"):
             say("飞书用户身份不可用：本轮不派工人")
         elif not fresh:
-            say("读不到机器人私聊，不知道你有没有发「停」：本轮不派工人、不发送")
+            say("读不到口令会话（或口令群核对没过），不知道你有没有发「停」：本轮不派工人、不发送")
         elif owner.stopped(cfg) or _wrong_bot(db, cfg, lark, clock, say):
             say("已停机（STOP）：不派工人、不发送")
         else:
@@ -160,12 +171,26 @@ def _commands(db, cfg, lark, clock, say, due_only=False):
         return True
     cmds = owner.read_commands(db, cfg, lark, clock)
     if cmds is None:
-        say("机器人私聊没读到（下一轮再试）")
+        say("口令会话没读到或口令群核对没过（下一轮再试）")
     for mid, cmd, arg in cmds or []:
         reply = owner.apply_command(db, cfg, clock, cmd, arg)
         notify.enqueue(db, clock.now(), "command_reply", "cmd:" + mid, reply)
         say("口令 %s %s：%s" % (cmd, "" if arg is None else arg, reply))
     return cmds is not None
+
+NO_BOT_LIVE = ("免机器人选项下全自动要有口令群：在飞书里新建一个只有你自己的群（不选任何成员），再 ./standin control 群名；"
+               "口令群用来远程喊停、收抄送")
+
+def _no_bot_live(db, cfg, clock, say):
+    """免机器人选项下库里是 live，却没有可用的口令群（没配、被停用）：本轮一条都不发，降回 notify，本机通知一次。"""
+    if cfg.owner.bot or store.current_mode(db, cfg) != "live" or owner.command_chat(db, cfg):
+        return False
+    now = clock.now()
+    store.record_mode(db, "notify", now, "auto", "no_control_chat")
+    text = "没有可用的口令群，已从 live 降回 notify，本轮不发送。" + NO_BOT_LIVE
+    notify.enqueue(db, now, "alert", "no_bot_live:%d" % now, text, urgent=True)
+    say(text)
+    return True
 
 def _wrong_bot(db, cfg, lark, clock, say):
     """机器人私聊配错了（对象不是自己的应用机器人）：读不到机主发给应用机器人的「停」，只能停机并告诉机主。"""
@@ -191,7 +216,7 @@ def _approvals(db, cfg, lark, clock, say, cancel):
         v = batch and gate.check(db, cfg, lark, clock, batch, action, store.current_mode(db, cfg), True, cancel.is_set())
         if not v or not v.ok:
             if not v or v.disposition != "retry":  # 读不全时票据留着，下一轮再试
-                _ticket(db, clock, ap, "refused", v.code if v else "draft_changed")
+                _ticket(db, clock, ap, "refused", v.code if v else "draft_changed", v and v.code == "missing_scope" and v.hint)
             continue
         _ticket(db, clock, ap, "used", None)  # 先作废票据再发：中途崩了也不会凭同一张票再发一次
         old = db.execute(  # 同一条来源、同样正文以前发过但对不上账：沿用原键，服务端 1 小时内只发一条
@@ -201,12 +226,12 @@ def _approvals(db, cfg, lark, clock, say, cancel):
                                   v.text, via="approve", draft_id=ap["draft_id"], send_key=old and old[0])
         say("草稿 %d 已按批准发送：%s" % (ap["draft_id"], state))
 
-def _ticket(db, clock, ap, state, code):
+def _ticket(db, clock, ap, state, code, hint=None):
     with store.tx(db):
         db.execute("UPDATE approvals SET state = ?, note = ? WHERE id = ?", (state, code, ap["id"]))
     if state == "refused":
-        notify.enqueue(db, clock.now(), "approval_refused", "approval:%d" % ap["id"],
-                       "草稿 %d 没有发出（%s）。用 ./standin drafts 看原因" % (ap["draft_id"], code))
+        notify.enqueue(db, clock.now(), "approval_refused", "approval:%d" % ap["id"], "草稿 %d 没有发出（%s）。%s" % (
+            ap["draft_id"], code, hint or "用 ./standin drafts 看原因"))
 
 def _dispatch(db, cfg, lark, clock, say, cancel):
     """挑批次、跑工人、逐批落账，返回派出的批数。"""
@@ -370,8 +395,8 @@ def _reply(db, cfg, lark, clock, batch, a, ids, say, cancel):
         notify.enqueue(db, now, "escalate", "refused:" + a["to"], "%s 的消息没有代回（%s）" % (batch["chat_name"], v.code))
     elif did and (mode != "dry-run" or d == "escalate"):  # 演练模式的草稿只留在本地
         notify.enqueue(db, now, "escalate" if d == "escalate" else "draft", "draft:%d" % did,
-                       "草稿 %d（%s）%s →「%s」。回「发 %d」发出，回「不发 %d」丢弃"
-                       % (did, v.code, batch["chat_name"], " ".join(v.text.split())[:200], did, did))
+                       "草稿 %d（%s）%s →「%s」。%s" % (did, v.code, batch["chat_name"], " ".join(v.text.split())[:200],
+                                                     notify.approve_hint(cfg, did)))
     return True
 
 def _log(cfg, now, event, **kw):
@@ -379,6 +404,7 @@ def _log(cfg, now, event, **kw):
 
 def _finish(db, cfg, now):
     store.purge(db, cfg.standin.retention_days, now)
+    notify.trim_local(cfg, now)
     store.set_meta(db, "last_tick", now)
     if cfg.reply.disclose == "off":
         _log(cfg, now, "warn", what="disclose_off")

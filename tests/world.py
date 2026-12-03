@@ -103,6 +103,15 @@ class World:
         self.edit(f)
         return chat_id
 
+    def add_solo_group(self, chat_id="oc_fake_solo", name="小周的口令群", **extra):
+        """只有机主一个人的群（口令群）。extra 可以写 external、owner、status、agents、chat_type（public 是公开群），
+        或 members 换成别的成员。"""
+        def f(w):
+            w["chats"][chat_id] = dict({"type": "group", "name": name, "members": [OWNER_ID],
+                                        "created": w["now"] - 86400}, **extra)
+        self.edit(f)
+        return chat_id
+
     def post(self, chat_id, sender, text, ts=None, mentions=None, msg_type="text", parent_id=None):
         """sender 是 open_id，或者 'bot'。返回 message_id。"""
         def f(w):

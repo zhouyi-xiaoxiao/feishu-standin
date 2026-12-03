@@ -19,7 +19,8 @@ SCHEMA = {
         "language": ("choice", "zh", ("zh", "en")), "retention_days": ("int", "14", (1, 365)),
         "lark_timeout_s": ("int", "30", (1, 300)), "tick_interval_s": ("int", "60", (30, 3600)),
     },
-    "owner": {"name": ("str", "", None), "open_id": ("str", "", None), "bot_chat_id": ("str", "", None)},
+    "owner": {"name": ("str", "", None), "open_id": ("str", "", None), "bot_chat_id": ("str", "", None),
+              "bot": ("bool", "on", None), "control_chat_id": ("str", "", None)},
     "reply": {
         "allow": ("list", "", None), "others": ("choice", "notify", _NI), "groups": ("choice", "notify", _NI),
         "disclose": ("choice", "always", ("always", "first", "off")), "disclose_off_ack": ("str", "", None),
@@ -37,6 +38,7 @@ SCHEMA = {
         "user_settings": ("bool", "off", None),
     },
     "owner_aware": {"wait_for_owner_s": ("int", "120", (0, 3600)), "quiet_hours": ("hours", "", None)},
+    "update": {"auto": ("bool", "on", None), "interval_h": ("int", "24", (1, 8760))},
 }
 
 _DANGER_EXACT = ("--approve-for-me", "--yolo")
@@ -98,7 +100,7 @@ def parse_text(text, path="<config>"):
     s, r = cfg.standin, cfg.reply
     cfg.state_dir = s.state_dir
     for attr, name in (("db_path", "standin.db"), ("lock_path", "tick.lock"), ("stop_path", "STOP"),
-                       ("alert_path", "ALERT"), ("logs_dir", "logs"), ("notes_dir", "notes")):
+                       ("alert_path", "ALERT"), ("logs_dir", "logs"), ("notes_dir", "notes"), ("notices_path", "notices.txt")):
         setattr(cfg, attr, os.path.join(s.state_dir, name))
     r.disclose_text = r.disclose_text or DISCLOSE_DEFAULT[s.language]
     r.deny_res = tuple(re.compile(p) for p in r.deny_patterns)
@@ -168,7 +170,8 @@ def _validate(cfg, lines):
         if not ok:
             raise ConfigError(msg, cfg.path, _find_line(lines, section, key), hint)
     need(s.lark_cmd, "lark_cmd 不能为空", "standin", "lark_cmd")
-    need(re.fullmatch(r"[A-Za-z0-9_.-]+", s.lark_profile), "lark_profile 只能用字母、数字、点、横线、下划线", "standin", "lark_profile")
+    need(re.fullmatch(r"[A-Za-z0-9_.-]*", s.lark_profile), "lark_profile 只能用字母、数字、点、横线、下划线（留空表示用飞书命令行当前默认的 profile）",
+         "standin", "lark_profile")
     need(r.disclose != "off" or r.disclose_off_ack == ACK, "disclose = off 需要同时写 disclose_off_ack = " + ACK,
          "reply", "disclose", "关掉 AI 身份声明的后果由你承担；确认后加上这一行，或改回 always")
     need("{" not in r.disclose_text.replace("{name}", ""), "disclose_text 里只能用 {name} 这一个占位符", "reply", "disclose_text")
@@ -194,8 +197,8 @@ def knowledge_dir_problem(path, state_dir):
     return next((why for bad, why in checks if bad), "")
 
 def require_ready(cfg):
-    """tick 之前调用：init 应当填好的几项缺了就停。和语法校验分开，是为了 init 能读半成品配置。"""
-    missing = ["[owner] " + k for k in ("name", "open_id", "bot_chat_id") if not getattr(cfg.owner, k)]
+    """tick 之前调用：init 应当填好的几项缺了就停。和语法校验分开，是为了 init 能读半成品配置。bot = off 时不要机器人私聊。"""
+    missing = ["[owner] " + k for k in ("name", "open_id", "bot_chat_id")[:3 if cfg.owner.bot else 2] if not getattr(cfg.owner, k)]
     if missing:
         raise ConfigError("缺少：" + "、".join(missing), cfg.path, hint="运行 ./standin init 自动填")
 

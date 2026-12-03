@@ -1,11 +1,12 @@
 """给机主的通知：入队去重、告警只在状态变化时发、合成一条机器人私信、安静时段摘要、本机兜底。
+bot = off 时合并规则照旧，合成的那条发到口令群（核对通过、有发送权限、不是演练时），否则走本机通知并逐条记进 notices.txt。
 
-管：notices 和 alerts 两张表、每发一条的抄送行、失败退避、连续失败后的本机兜底。
-dry-run 模式下一条都不发（只留在库里，切到 notify 后的第一轮合并发出）。
+管：notices 和 alerts 两张表、每发一条的抄送行、失败退避、连续失败后的本机兜底。带机器人时 dry-run 一条都不发
+（留在库里，切到 notify 后合并发出，超过 retention_days 的丢掉）；免机器人时 dry-run 只走本机。
 不管：通知内容由谁产生（各模块调 enqueue 或 alert）。
 """
 
-import contextlib, datetime, hashlib, os, shutil, subprocess, sys
+import contextlib, datetime, hashlib, os, shutil, subprocess, sys, types
 
 from . import clock as clockmod, store
 
@@ -36,7 +37,7 @@ def alert(db, now, key, bad, text):
 def flush(db, cfg, lark, clock, mode):
     """到期通知合成一条机器人私信发给机主，返回 {"sent", "failed", "fallback"}；安静时段里非紧急的记 digest，结束后一起发。"""
     res = {"sent": 0, "failed": 0, "fallback": False}
-    if mode == "dry-run":
+    if mode == "dry-run" and cfg.owner.bot:
         return res
     quiet = clockmod.in_span(cfg.owner_aware.quiet_hours, now := clock.now(), cfg.standin.timezone)
     with store.tx(db):
@@ -48,7 +49,9 @@ def flush(db, cfg, lark, clock, mode):
         return res
     ids, text = [r["id"] for r in rows], compose(cfg, rows)
     key = "nt-" + hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()[:40]
-    r = lark.send_to_user(cfg.owner.open_id, text, key, as_="bot")
+    via = "bot" if cfg.owner.bot else _channel(db, cfg, lark, now, mode)
+    r = (lark.send_to_user(cfg.owner.open_id, text, key, as_="bot") if via == "bot" else _local(cfg, rows, text, now)
+         if via == "local" else _owner().post_control(db, cfg, lark, clock, text, key))
     marks = ",".join("?" * len(ids))
     with store.tx(db):
         if r.ok:
@@ -64,10 +67,48 @@ def flush(db, cfg, lark, clock, mode):
                 db.executemany("UPDATE notices SET state = 'queued', tries = tries + 1, next_try_at = ? WHERE id = ?",
                                [(now + min(3600, 60 * 2 ** row["tries"]), row["id"]) for row in rows])
     if res["fallback"]:
-        local_fallback(cfg, text, now)
+        _local(cfg, rows, text, now) if via == "control" else local_fallback(cfg, text, now)
     store.log_event(cfg.state_dir, now, "notify_flush", tz=clockmod.tz(cfg.standin.timezone), items=len(ids),
                     ok=r.ok, kind=r.kind, reason=r.reason, fallback=res["fallback"])
     return res
+
+def _owner():
+    from . import owner  # owner 也要用 notify：用到时再导入，免得循环导入
+    return owner
+
+def _channel(db, cfg, lark, now, mode):
+    """免机器人选项下这批通知走哪：口令群（不是演练、口令群没停用、有发送权限、独群核对通过）或本机。"""
+    o = _owner()
+    ok = mode != "dry-run" and o.command_chat(db, cfg) and not o.send_missing(db, cfg, lark, now)
+    return "control" if ok and o.control_ok(db, cfg, lark, now) else "local"
+
+def _local(cfg, rows, text, now):
+    """免机器人选项：合成的那条走本机通知（和兜底同一条路），每条追加一行到 notices.txt。./standin status 报没看的条数。"""
+    stamp = datetime.datetime.fromtimestamp(now, clockmod.tz(cfg.standin.timezone)).isoformat(timespec="seconds")
+    with contextlib.suppress(OSError):
+        store.ensure_state_dir(cfg.state_dir)
+        with os.fdopen(os.open(cfg.notices_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+            f.writelines("%s %s\n" % (stamp, " ".join(str(r["text"] or r["kind"]).split())) for r in rows)
+    local_fallback(cfg, text, now)
+    return types.SimpleNamespace(ok=True, kind="local", reason="")
+
+def trim_local(cfg, now):
+    """notices.txt 里超过 retention_days 的行删掉：里面有别人消息的摘要，和库里的原文一样按保留期清理。"""
+    with contextlib.suppress(OSError, ValueError):
+        with open(cfg.notices_path, encoding="utf-8") as f:
+            lines = f.readlines()
+        keep = [ln for ln in lines if datetime.datetime.fromisoformat(ln.split(" ", 1)[0]).timestamp()
+                >= now - cfg.standin.retention_days * 86400]
+        if len(keep) < len(lines):
+            with os.fdopen(os.open(cfg.notices_path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w",
+                           encoding="utf-8") as f:
+                f.writelines(keep)
+            os.replace(cfg.notices_path + ".tmp", cfg.notices_path)
+
+def approve_hint(cfg, did):
+    """草稿通知里告诉机主怎么放行：有机器人或口令群时回口令，否则只能在终端里批。"""
+    return ("回「发 %d」发出，回「不发 %d」丢弃" if cfg.owner.bot or cfg.owner.control_chat_id
+            else "./standin approve %d 发出，./standin drop %d 丢弃") % (did, did)
 
 def compose(cfg, rows):
     """紧急的排最前，攒下的摘要和抄送各成一段。行数超过 MAX_LINES 只报个数。"""

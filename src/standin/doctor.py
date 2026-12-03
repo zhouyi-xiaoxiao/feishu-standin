@@ -7,13 +7,13 @@
 不管：修复任何东西。
 """
 import collections, contextlib, glob, hashlib, json, os, pathlib, re, secrets, shutil, signal, subprocess, sys, tempfile
-from . import MIN_LARK_VERSION, config, runtimes, service, store, worker
-from .lark import find_key, identity, paginate, parse_time, user_identity
+from . import MIN_LARK_VERSION, config, owner, runtimes, service, store, worker
+from .lark import SEND_SCOPES, find_key, identity, missing_scopes, paginate, parse_time, scopes_for, user_identity
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 MARKS = {OK: "✔", WARN: "⚠", FAIL: "✘"}
 Check = collections.namedtuple("Check", "name status detail fix", defaults=("",))
-SCOPES = ("im:message:readonly", "im:chat:read", "search:message", "im:message", "im:message.send_as_user")
+OFF = "未启用（免机器人选项）"
 REFRESH_KEYS = ("refresh_token", "has_refresh_token", "refreshable", "refresh_token_valid")
 REFRESH_EXP_KEYS = ("refreshExpiresAt", "refresh_expires_at", "refresh_token_expires_at", "refresh_expire_at")
 HEARTBEAT_S = 300
@@ -47,14 +47,22 @@ def _pick(good, name, ok_detail, bad_detail, fix, bad=FAIL):
     return Check(name, OK, ok_detail) if good else Check(name, bad, bad_detail, fix)
 
 def _send_test(cfg, lark, clock, confirm):
-    q, tty = "用机器人给你（%s）发一条测试私信？[y/N] " % cfg.owner.name, sys.stdin.isatty()
+    """带机器人：用机器人私信你一条；免机器人选项：往口令群发一条（没有口令群就不适用）。都要你当场确认。"""
+    name, where = "测试私信" if cfg.owner.bot else "测试消息", "用机器人给你（%s）发一条测试私信" % cfg.owner.name
+    if not cfg.owner.bot and not cfg.owner.control_chat_id:
+        return Check(name, OK, "免机器人选项下没有口令群，不适用：给你的通知走本机通知和 notices.txt")
+    q, tty = "%s？[y/N] " % (where if cfg.owner.bot else "往口令群 %s 发一条测试消息" % cfg.owner.control_chat_id), sys.stdin.isatty()
     if confirm is None and tty:  # 没注入确认函数时在终端问；不是终端一律当「不」
         print(q, end="", file=sys.stderr, flush=True)
     if not (confirm(q) if confirm else tty and sys.stdin.readline().strip().lower() in ("y", "yes", "是")):
-        return Check("测试私信", OK, "没有确认，跳过")
+        return Check(name, OK, "没有确认，跳过")
     key = "dt-" + hashlib.sha256(repr(clock.now()).encode()).hexdigest()[:40]
+    if not cfg.owner.bot:
+        with contextlib.closing(store.open_db(cfg.state_dir, clock)) as db:
+            r = owner.post_control(db, cfg, lark, clock, "standin 测试消息：能在口令群里看到这条，说明通知能发到这里。", key)
+        return _pick(r.ok, name, "已发出，去口令群里看一眼", "没发出去（%s）" % r.reason, "先看上面「口令群」和「权限」两项")
     r = lark.send_to_user(cfg.owner.open_id, "standin 测试私信：能看到这条，说明机器人能私信你。", key, as_="bot")
-    return _pick(r.ok, "测试私信", "已发出，去机器人私聊里看一眼", "没发出去（%s）" % r.reason, "开通机器人能力和 im:message:send_as_bot 并发版")
+    return _pick(r.ok, name, "已发出，去机器人私聊里看一眼", "没发出去（%s）" % r.reason, "开通机器人能力和 im:message:send_as_bot 并发版")
 
 def token_state(env, now):
     """auth status 的 user 令牌：(可用吗, 能不能刷新（None 表示看不出）, refresh 到期时间戳或 None)。
@@ -95,12 +103,13 @@ def _lark_cli(cfg, lark, clock):
     r = lark.doctor()
     return [Check("飞书命令行", OK, "版本 %s" % ".".join(map(str, v))),
             _pick(r.rc == 0, "飞书命令行自检", "lark-cli doctor 通过", "lark-cli doctor 没过：" + _head(r.stderr_head),
-                  "运行 %s --profile %s doctor 看详情" % (cmd, cfg.standin.lark_profile))]
+                  "运行 %s doctor 看详情" % lark.prefix())]
 
 def _auth(cfg, lark, clock):
-    """返回 [授权, 权限]；令牌不可用时只有 [授权]（cli 取 [0]）。"""
-    s, r = cfg.standin, lark.auth_status(verify=True)
-    login = '%s --profile %s auth login --scope "%s"' % (" ".join(s.lark_cmd), s.lark_profile, " ".join(SCOPES))
+    """返回 [授权, 权限]；令牌不可用时只有 [授权]（cli 取 [0]）。
+    权限按用法查：读私聊总要，搜索看 groups，发送的两项只有会真发时要（live 缺了 ✘，notify 缺了 ⚠：批准的草稿发不出）。"""
+    r, mode = lark.auth_status(verify=True), _meta(cfg, clock, None) or "dry-run"
+    login = lark.login(scopes_for(cfg, mode != "dry-run"))
     usable, refresh, exp = token_state(r.envelope, clock.now()) if r.ok else (False, None, None)
     if not usable:
         return [Check("授权", FAIL, "user 令牌不可用（%s）" % (r.reason or identity(r.envelope, "user").get("tokenStatus")), login)]
@@ -110,19 +119,47 @@ def _auth(cfg, lark, clock):
          Check("授权", FAIL, "没有可用的 refresh token（没有或已过期），令牌过期后就会停摆", "在%s，再重新登录：%s" % (setting, login))
          if not refresh else Check("授权", WARN, "refresh token %.0f 小时后到期" % max(0, left / 3600), login)
          if exp and left < 3 * 86400 else Check("授权", OK, "user 令牌有效，可刷新"))
-    c = lark.auth_check(SCOPES)
-    miss = next((m for m in (c.envelope.get("missing"), c.data.get("missing")) if isinstance(m, list)), None)
-    return [a, Check("权限", FAIL, "缺：" + " ".join(miss), "请管理员按 docs/ADMIN.zh.md 开通，然后重新登录：" + login) if miss
-            else _pick(c.ok, "权限", "%d 项都有" % len(SCOPES),
-                       "看不懂 auth check 的输出：" + _head(c.stderr_head or json.dumps(c.envelope)), login, WARN)]
+    need, c = scopes_for(cfg, False), lark.auth_check(scopes_for(cfg, True))
+    miss = missing_scopes(c)
+    if miss is None:
+        return [a, Check("权限", WARN, "看不懂 auth check 的输出：" + _head(c.stderr_head or json.dumps(c.envelope)), login)]
+    send = [x for x in miss if x in SEND_SCOPES]
+    fix = "请管理员按 docs/ADMIN.zh.md 开通，然后重新登录：" + lark.login(scopes_for(cfg, bool(send) or mode != "dry-run"))
+    return [a, Check("权限", FAIL, "缺：" + " ".join(miss), fix) if set(miss) - set(SEND_SCOPES) or send and mode == "live"
+            else Check("权限", WARN, "缺发送权限 %s：notify 模式下批准的草稿发不出" % " ".join(send), fix) if send and mode == "notify"
+            else Check("权限", OK, "%d 项都有" % len(need + SEND_SCOPES) if not send else
+                       "读用的 %d 项都有；发送用的 %s 没有（演练模式用不上，要真发时再补）" % (len(need), " ".join(send)))]
+
+def _meta(cfg, clock, k):
+    """库里的一项 meta（k 为 None 时取当前模式）；库打不开返回 None。"""
+    with contextlib.suppress(store.StoreError), contextlib.closing(store.open_db(cfg.state_dir, clock)) as db:
+        return store.current_mode(db, cfg) if k is None else store.get_meta(db, k)
 
 def _chats(cfg, lark, clock):
     me, own, allow = lark.whoami("user"), cfg.owner, cfg.reply.allow
     oid = user_identity(me.envelope) if me.ok else None
-    r = lark.list_messages(own.bot_chat_id, order="desc", page_size=1, as_="user")
-    s = lark.send_to_user(own.open_id, "standin doctor", "dt-dry-run", as_="bot", dry_run=True)
+    bots = _bot(cfg, lark) if own.bot else [Check("机器人私聊", OK, OFF), Check("机器人发私信", OK, OFF), _control(cfg, lark, clock)]
     bad = [c for c in allow if not lark.list_messages(c, order="desc", page_size=1).ok]
     who = "登录的是 %s，配置里是 %s" % (oid, own.open_id) if me.ok else "whoami 失败（%s）" % me.reason
+    return [_pick(oid and oid == own.open_id, "登录身份", "和配置的 open_id 一致", who, "用自己的账号重新 auth login，或重跑 ./standin init"),
+            *bots,
+            _pick(not bad, "白名单", "%d 个会话都能读" % len(allow), "读不到：" + "、".join(bad), "核对 chat_id，确认你还在这些会话里")
+            if allow else Check("白名单", WARN, "是空的：不会起草任何回复，也切不到 live", "./standin chats，然后 ./standin allow 名字")]
+
+def _control(cfg, lark, clock):
+    c, fix = cfg.owner.control_chat_id, "新建一个只有你自己的群（不选任何成员），再 ./standin control 群名"
+    if not c:
+        return Check("口令群", OK, "没有配：通知走本机，停、开、批准用命令行；要全自动或在飞书里喊停才需要")
+    off = _meta(cfg, clock, "ctl_off")
+    state, why = owner.check_control(lark, c, cfg.owner.open_id, cfg.reply.allow)
+    return (Check("口令群", FAIL, "%s 已停用（%s）" % (c, _meta(cfg, clock, "ctl_off_why")), fix) if off == c
+            else Check("口令群", OK, "%s 核对通过：只有你一个人、没有机器人、内部群、你是群主" % c) if state == "ok"
+            else Check("口令群", FAIL if state == "bad" else WARN, "%s 核对没过：%s" % (c, why), fix))
+
+def _bot(cfg, lark):
+    own = cfg.owner
+    r = lark.list_messages(own.bot_chat_id, order="desc", page_size=1, as_="user")
+    s = lark.send_to_user(own.open_id, "standin doctor", "dt-dry-run", as_="bot", dry_run=True)
     st = lark.auth_status(verify=True)  # 机器人私聊的对象要是自己的应用机器人，否则发给应用机器人的「停」读不到
     app = identity(st.envelope, "bot").get("openId") if st.ok else None
     chats = paginate(lambda tok: lark.list_p2p_chats(page_size=100, page_token=tok), "chats", 5)[0]
@@ -135,11 +172,7 @@ def _chats(cfg, lark, clock):
     else:
         bc = Check("机器人私聊", WARN, "能读到，但核对不了对象是不是你的应用机器人（%s）" % (
             "私聊列表里没有它" if app else "auth status 里没有机器人的 openId"), "重跑 ./standin init")
-    return [_pick(oid and oid == own.open_id, "登录身份", "和配置的 open_id 一致", who, "用自己的账号重新 auth login，或重跑 ./standin init"),
-            bc,
-            _pick(s.ok or s.rc == 0, "机器人发私信", "dry-run 演练通过", "演练没过（%s）" % s.reason, "开通 im:message:send_as_bot 并发版"),
-            _pick(not bad, "白名单", "%d 个会话都能读" % len(allow), "读不到：" + "、".join(bad), "核对 chat_id，确认你还在这些会话里")
-            if allow else Check("白名单", WARN, "是空的：不会起草任何回复，也切不到 live", "./standin chats，然后 ./standin allow 名字")]
+    return [bc, _pick(s.ok or s.rc == 0, "机器人发私信", "dry-run 演练通过", "演练没过（%s）" % s.reason, "开通 im:message:send_as_bot 并发版")]
 
 def _runtime(cfg, lark, clock):
     rt, argv, line = cfg.agent.runtime, runtimes.build(cfg, "<workdir>", "<tmp>/last.txt").argv, runtimes.describe(cfg)

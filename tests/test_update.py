@@ -1,0 +1,436 @@
+"""静默升级：只用临时目录里的本地 git 仓库（一个当远端，一个当程序目录），不碰任何真实仓库。
+程序目录里的 ./standin 换成一个小脚本：有 BROKEN 文件时自检不过。"""
+
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+from unittest import mock
+
+from base import StandinTestCase
+from standin import loop, store, update
+from tickkit import TickCase
+
+FAKE_ENTRY = """#!/usr/bin/env python3
+import json, os, sys
+ok = not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "BROKEN"))
+print(json.dumps({"ok": ok}))
+sys.exit(0 if ok else 1)
+"""
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@example.invalid", GIT_TERMINAL_PROMPT="0",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)  # 机器上的系统级、用户级 git 配置不影响测试
+    p = subprocess.run(["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+                        "-c", "protocol.file.allow=always", "-C", cwd, *args], capture_output=True, text=True, env=env,
+                       stdin=subprocess.DEVNULL)
+    if p.returncode:
+        raise AssertionError("git %s: %s" % (args, p.stderr))
+    return p.stdout.strip()
+
+
+class UpdateCase(StandinTestCase):
+    def setUp(self):
+        super().setUp()
+        self.origin = os.path.join(self.tmp, "origin")
+        self.app = os.path.join(self.tmp, "app")
+        os.makedirs(os.path.join(self.origin, "src", "standin"))
+        git(self.origin, "init", "-q")
+        self.release("0.2.0")
+        git(self.tmp, "clone", "-q", self.origin, self.app)
+        self.cfg = self.write_config()
+        self.db = self.open_db(self.cfg)
+        self.addCleanup(self.db.close)
+
+    def release(self, ver, tag=None, broken=False, extra=None):
+        with open(os.path.join(self.origin, "src", "standin", "__init__.py"), "w") as f:
+            f.write('__version__ = "%s"\n' % ver)
+        with open(os.path.join(self.origin, "standin"), "w") as f:
+            f.write(FAKE_ENTRY)
+        if broken:
+            open(os.path.join(self.origin, "BROKEN"), "w").close()
+        elif os.path.exists(os.path.join(self.origin, "BROKEN")):
+            git(self.origin, "rm", "-q", "BROKEN")
+        for name, text in (extra or {}).items():
+            with open(os.path.join(self.origin, name), "w") as f:
+                f.write(text)
+        git(self.origin, "add", "-A")
+        git(self.origin, "commit", "-q", "-m", ver)
+        git(self.origin, "tag", tag or "v" + ver)
+
+    def run_update(self, root=None, check=False):
+        return update.run(root or self.app, self.db, self.cfg, self.clock, check=check, python=sys.executable)
+
+    def head(self):
+        return git(self.app, "rev-parse", "HEAD")
+
+    def alerts(self):
+        return self.db.execute("SELECT key FROM notices WHERE key LIKE 'update_bad:%'").fetchall()
+
+
+class Upgrade(UpdateCase):
+    def test_fast_forwards_to_highest_tag_and_logs(self):
+        self.release("0.2.1")
+        self.release("0.3.0")
+        res = self.run_update()
+        self.assertEqual((res["result"], res["from"], res["to"]), ("updated", "0.2.0", "0.3.0"))
+        self.assertEqual(update.version_of(self.app), "0.3.0")
+        self.assertEqual(self.head(), git(self.origin, "rev-parse", "v0.3.0^{commit}"))
+        self.assertEqual(self.alerts(), [])
+        self.assertIn("已自动升级到 0.3.0", update.describe(res))
+        self.assertEqual(self.run_update()["result"], "none")
+
+    def test_check_only_does_not_move(self):
+        self.release("0.3.0")
+        before = self.head()
+        res = self.run_update(check=True)
+        self.assertEqual((res["result"], res["to"]), ("available", "0.3.0"))
+        self.assertEqual(self.head(), before)
+
+    def test_invalid_and_lower_tags_ignored(self):
+        for i, tag in enumerate(("v1.2", "release-1", "v9.0.0-rc1", "vv9.0.0", "V9.0.0", "v0.1.9")):
+            self.release("0.2.%d" % (i + 1) if tag != "v0.1.9" else "0.1.9", tag=tag)
+        self.assertEqual(self.run_update()["result"], "none")
+        self.assertEqual(update.version_of(self.app), "0.2.0")
+
+    def test_tag_names_must_be_exactly_vxyz(self):
+        for bad in ("v1.2", "release-1", "-v1.0.0", "v1.0.0\n", "v1.0.0\nv9.9.9", " v1.0.0", "v1.0.0-rc1", "v01.0.0x"):
+            self.assertIsNone(update._ver(bad), repr(bad))
+        self.assertEqual(update._ver("v10.2.3"), (10, 2, 3))
+
+    def test_failed_selfcheck_rolls_back_marks_bad_and_alerts_once(self):
+        before = self.head()
+        self.release("0.3.0", broken=True)
+        res = self.run_update()
+        self.assertEqual(res["result"], "rolled_back")
+        self.assertEqual((self.head(), update.version_of(self.app)), (before, "0.2.0"))
+        self.assertFalse(os.path.exists(os.path.join(self.app, "BROKEN")))
+        self.assertIn("v0.3.0", store.get_meta(self.db, "update_bad_tags"))
+        self.assertEqual(self.run_update()["result"], "none")  # 坏标签不再试
+        self.assertEqual(len(self.alerts()), 1)
+        self.release("0.3.1")  # 修好的下一版照常升
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual(update.version_of(self.app), "0.3.1")
+
+    def test_repo_hooks_never_run(self):
+        hook = os.path.join(self.app, ".git", "hooks", "post-merge")
+        mark = os.path.join(self.tmp, "hook-ran")
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\n" % mark)
+        os.chmod(hook, 0o755)
+        self.release("0.3.0")
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertFalse(os.path.exists(mark))
+
+    def test_untracked_files_survive_upgrade_and_rollback(self):
+        keep = os.path.join(self.app, "standin.ini.local")
+        with open(keep, "w") as f:
+            f.write("x")
+        self.release("0.3.0", broken=True)
+        self.assertEqual(self.run_update()["result"], "rolled_back")
+        self.assertTrue(os.path.exists(keep))
+
+
+class OriginOnly(UpdateCase):
+    """候选标签只来自 origin 当前的标签，取到私有命名空间，不碰本地 refs/tags。"""
+
+    def test_falls_back_to_next_descendant_and_names_the_skipped_tag(self):
+        self.release("0.3.0")
+        git(self.origin, "checkout", "-q", "--orphan", "side")  # 误打在别的历史上的高版本标签
+        self.release("1.0.0")
+        git(self.origin, "checkout", "-q", "-f", "main")
+        res = self.run_update()
+        self.assertEqual((res["result"], res["to"]), ("updated", "0.3.0"))
+        self.assertIn("v1.0.0", update.describe(res))
+
+    def test_local_and_deleted_tags_are_not_candidates(self):
+        git(self.app, "tag", "v9.9.9")  # 使用者本地打的标签
+        self.assertEqual(self.run_update()["result"], "none")
+        self.release("0.3.0")
+        self.assertEqual(self.run_update(check=True)["result"], "available")
+        git(self.origin, "tag", "-d", "v0.3.0")  # origin 上删掉了
+        self.assertEqual(self.run_update()["result"], "none")
+        self.assertEqual(update.version_of(self.app), "0.2.0")
+
+    def test_moved_or_clashing_local_tag_does_not_block_updates(self):
+        git(self.app, "tag", "v0.3.0", "HEAD")  # 本地有同名标签指向别处
+        mine = git(self.app, "rev-parse", "v0.3.0")
+        self.release("0.3.0")
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.release("0.3.1")
+        git(self.origin, "tag", "-f", "v0.3.0", "v0.3.1")  # origin 挪了一个已有的标签
+        self.release("0.3.2")
+        self.assertEqual((self.run_update()["result"], update.version_of(self.app)), ("updated", "0.3.2"))
+        self.assertEqual(git(self.app, "rev-parse", "v0.3.0"), mine)
+        self.assertNotIn("v0.3.2", git(self.app, "tag", "--list"))  # 本地 refs/tags 没被动过
+
+
+class Interrupted(UpdateCase):
+    """merge 失败、merge 之后被杀、回滚失败、和本地被忽略的文件同名。"""
+
+    def pending(self):
+        return store.get_meta(self.db, "update_pending")
+
+    def test_merge_failure_resets_to_old(self):
+        before = self.head()
+        self.release("0.3.0", extra={"new.txt": "x"})
+        real = update._git
+
+        def half(root, *args, **kw):  # 快进写了一半工作区就失败
+            if args[:1] == ("merge",):
+                real(root, "checkout", "-q", args[-1], "--", ".")
+                return 1, ""
+            return real(root, *args, **kw)
+        with mock.patch.object(update, "_git", half):
+            res = self.run_update()
+        self.assertEqual((res["result"], res["why"]), ("skipped", "merge"))
+        self.assertEqual(self.head(), before)
+        self.assertEqual(git(self.app, "status", "--porcelain", "--untracked-files=no"), "")
+        self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
+        self.assertIsNone(self.pending())
+
+    def killed_after_merge(self, broken=False):
+        old = self.head()
+        self.release("0.3.0", broken=broken)
+        with mock.patch.object(update, "_selfcheck", side_effect=KeyboardInterrupt):  # 进程在自检前被杀
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_update()
+        self.assertTrue(self.pending())
+        self.assertNotEqual(self.head(), old)
+        self.cfg = self.write_config(update__auto="off")  # 收拾上次的不看开关和间隔
+        return old, update.auto(self.db, self.cfg, self.clock, root=self.app)
+
+    def test_killed_after_merge_runs_selfcheck_next_start(self):
+        old, res = self.killed_after_merge()
+        self.assertEqual((res["result"], update.version_of(self.app)), ("updated", "0.3.0"))
+        self.assertIsNone(self.pending())
+
+    def test_killed_after_merge_with_bad_release_rolls_back(self):
+        old, res = self.killed_after_merge(broken=True)
+        self.assertEqual((res["result"], self.head()), ("rolled_back", old))
+        self.assertIn("v0.3.0", store.get_meta(self.db, "update_bad_tags"))
+        self.assertIsNone(self.pending())
+
+    def test_killed_mid_checkout_resets_worktree(self):
+        old = self.head()
+        self.release("0.3.0")
+        store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", git(self.origin, "rev-parse", "v0.3.0")]))
+        with open(os.path.join(self.app, "standin"), "a") as f:
+            f.write("# 写了一半\n")
+        res = update.run(self.app, self.db, self.cfg, self.clock, python=sys.executable)
+        self.assertEqual((res["why"], self.head()), ("merge", old))
+        self.assertEqual(git(self.app, "status", "--porcelain", "--untracked-files=no"), "")
+        self.assertIsNone(self.pending())
+
+    def test_failed_rollback_is_reported_not_hidden(self):
+        before = self.head()
+        self.release("0.3.0", broken=True)
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("reset",) else real(root, *a, **kw)):
+            res = self.run_update()
+        self.assertEqual(res["result"], "rollback_failed")
+        self.assertNotEqual(self.head(), before)
+        text = self.db.execute("SELECT text FROM notices WHERE key LIKE 'update_bad:%'").fetchone()[0]
+        self.assertIn("没能退回", text)
+        self.assertIn("reset --hard %s" % before, text)
+        self.assertNotIn("已退回", update.describe(res))
+        self.assertTrue(self.pending())  # 下次启动再收拾：补跑自检，还是不过，这回退回去了
+        res = self.run_update()
+        self.assertEqual((res["result"], self.head()), ("rolled_back", before))
+        self.assertIsNone(self.pending())
+
+    def test_ignored_local_file_with_same_path_blocks_upgrade(self):
+        with open(os.path.join(self.app, ".git", "info", "exclude"), "a") as f:
+            f.write("standin.ini\n")
+        mine = os.path.join(self.app, "standin.ini")
+        with open(mine, "w") as f:
+            f.write("我的配置")
+        self.release("0.3.0", extra={"standin.ini": "仓库里的"})
+        res = self.run_update()
+        self.assertEqual((res["result"], res["why"]), ("skipped", "clash"))
+        self.assertIn("standin.ini", update.describe(res))
+        with open(mine) as f:
+            self.assertEqual(f.read(), "我的配置")
+        self.assertEqual(update.version_of(self.app), "0.2.0")
+
+
+class GitCalls(UpdateCase):
+    def test_timeout_kills_the_whole_process_group(self):
+        pidfile = os.path.join(self.tmp, "child.pid")
+        rc, _ = update._git(self.app, "-c", "alias.hang=!sleep 30 & echo $! > %s; wait" % pidfile, "hang", timeout=1)
+        self.assertEqual(rc, 1)
+        with open(pidfile) as f:
+            pid = int(f.read())
+        for _ in range(50):  # 被杀的子进程要一会儿才被回收
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("git 的子进程超时后还活着")
+
+    def test_runs_without_a_controlling_terminal(self):
+        rc, out = update._git(self.app, "-c", "alias.tty=!ps -o tty= -p $$", "tty")
+        self.assertEqual(rc, 0)
+        self.assertIn(out.strip(), ("?", "??", ""))
+
+
+class Skips(UpdateCase):
+    def assertSkipped(self, why, root=None):
+        before = os.path.isdir(os.path.join(self.app, ".git")) and self.head()
+        res = self.run_update(root=root)
+        self.assertEqual((res["result"], res["why"]), ("skipped", why))
+        if before:
+            self.assertEqual(self.head(), before)
+        return res
+
+    def test_dirty_tree(self):
+        self.release("0.3.0")
+        with open(os.path.join(self.app, "standin"), "a") as f:
+            f.write("# 本地改动\n")
+        self.assertSkipped("dirty")
+
+    def test_detached_head(self):
+        self.release("0.3.0")
+        git(self.app, "checkout", "-q", "--detach")
+        self.assertSkipped("detached")
+
+    def test_local_commit_means_not_descendant(self):
+        self.release("0.3.0")
+        with open(os.path.join(self.app, "mine.txt"), "w") as f:
+            f.write("x")
+        git(self.app, "add", "mine.txt")
+        git(self.app, "commit", "-q", "-m", "mine")
+        self.assertSkipped("not_descendant")
+
+    def test_not_a_checkout_or_inside_someone_elses_repo(self):
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
+        self.assertSkipped("not_git", root=plain)
+        self.assertSkipped("not_git", root=os.path.join(self.app, "src"))
+
+    def test_no_origin(self):
+        git(self.app, "remote", "remove", "origin")
+        self.assertSkipped("no_origin")
+
+    def test_fetch_failure(self):
+        git(self.app, "remote", "set-url", "origin", os.path.join(self.tmp, "gone"))
+        self.assertEqual(self.run_update()["why"], "fetch")
+
+    def test_busy_with_inflight_send_or_open_approval(self):
+        self.release("0.3.0")
+        now = self.clock.now()
+        self.db.execute("INSERT INTO outbox(chat_id, source_msg_id, idem_key, text_hash, state, created_at, updated_at) "
+                        "VALUES ('oc_x', 'om_x', 'k1', 'h', 'unknown', ?, ?)", (now, now))
+        self.assertSkipped("busy")
+        self.assertIsNone(store.get_meta(self.db, "update_checked_at"))  # 发送一了结就该再看，不等间隔
+        self.db.execute("UPDATE outbox SET state = 'sent'")
+        self.db.execute("INSERT INTO approvals(draft_id, text_hash, by, created_at, expires_at) VALUES (1, 'h', 'cli', ?, ?)",
+                        (now, now + 600))
+        self.assertSkipped("busy")
+        self.db.execute("UPDATE approvals SET state = 'used'")
+        self.db.execute("INSERT INTO runs(chat_id, pgid, started) VALUES ('oc_x', ?, ?)", (os.getpgid(0), now))
+        self.assertSkipped("busy")
+        self.db.execute("UPDATE runs SET ended = ?", (now,))
+        self.assertEqual(self.run_update()["result"], "updated")
+
+
+class Auto(UpdateCase):
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("STANDIN_AUTO_UPDATE", None)
+        self.cfg = self.write_config(update__auto="on", update__interval_h="24")
+        self.release("0.3.0")
+
+    def auto(self):
+        return update.auto(self.db, self.cfg, self.clock, root=self.app)
+
+    def test_auto_runs_then_waits_for_interval(self):
+        said = []
+        res = update.auto(self.db, self.cfg, self.clock, said.append, root=self.app)
+        self.assertEqual(res["result"], "updated")
+        self.assertTrue(said and "0.3.0" in said[0])
+        self.release("0.3.1")
+        self.advance(3600)
+        self.assertEqual(self.auto()["why"], "interval")
+        self.advance(24 * 3600)
+        self.assertEqual(self.auto()["result"], "updated")
+
+    def test_off_by_config_or_env_never_fetches(self):
+        git(self.app, "remote", "set-url", "origin", os.path.join(self.tmp, "gone"))  # 真去取就会报 fetch
+        self.cfg = self.write_config(update__auto="off")
+        self.assertEqual(self.auto()["why"], "auto_off")
+        self.cfg = self.write_config(update__auto="on")
+        with mock.patch.dict(os.environ, {"STANDIN_AUTO_UPDATE": "off"}):
+            self.assertEqual(self.auto()["why"], "auto_off")
+        self.assertIsNone(store.get_meta(self.db, "update_note"))
+
+    def test_git_env_cannot_redirect(self):
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        git(other, "init", "-q")
+        with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(other, ".git"), "GIT_WORK_TREE": other}):
+            self.assertEqual(self.auto()["result"], "updated")
+        self.assertEqual(update.version_of(self.app), "0.3.0")
+
+
+class LoopReexec(TickCase):
+    def test_tick_ends_after_update_and_run_reexecs(self):
+        self.aming_says("周五的会改到几点？")
+        with mock.patch.object(update, "auto", return_value={"result": "updated"}) as auto:
+            rc, _ = self.tick()
+            self.assertEqual(rc, 0)
+            self.assertEqual(self.world.send_calls(), [])  # 这一轮什么都没做
+            self.assertFalse(self.rows("SELECT 1 FROM messages"))
+            calls = []
+            out = io.StringIO()
+            rc = loop.run(self.cfg, self.clock, self.lk, out=out, rounds=5, reexec=calls.append)
+        self.assertEqual(rc, 0)
+        self.assertEqual((len(calls), auto.call_count), (1, 2))  # 升级那一轮之后不再开新一轮
+        self.assertEqual(calls[0][0], sys.executable)
+        self.assertIn("已自动升级", out.getvalue())
+
+
+class RunPicksUpNewCode(TickCase):
+    def test_run_reexecs_when_code_on_disk_changed(self):
+        calls = []
+        with mock.patch.object(update, "version_of", return_value="9.9.9"), mock.patch.object(loop, "tick") as tick:
+            rc = loop.run(self.cfg, self.clock, self.lk, out=io.StringIO(), rounds=3, reexec=calls.append)
+        self.assertEqual((rc, len(calls), tick.call_count), (0, 1, 0))
+
+
+class Commands(UpdateCase):
+    def cli(self, *args):
+        from test_cli import CliCase
+        return CliCase.cli(self, *args)
+
+    def test_update_check_and_update_by_hand_even_with_auto_off(self):
+        self.release("0.3.0")
+        with mock.patch.object(update, "ROOT", self.app):
+            rc, out = self.cli("update", "--check")
+            self.assertEqual(rc, 0)
+            self.assertIn("有新版本 0.3.0", out)
+            self.assertEqual(update.version_of(self.app), "0.2.0")
+            rc, out = self.cli("update")
+            self.assertIn("已自动升级到 0.3.0", out)
+            rc, out = self.cli("status")
+        self.assertIn("自动升级：已自动升级到 0.3.0", out)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM notices").fetchone()[0], 0)  # 升级成功不发通知
+
+    def test_selfcheck_reads_db_without_writing_and_refuses_newer_db(self):
+        rc, out = self.cli("selfcheck")
+        self.assertEqual(rc, 0)
+        self.assertIs(json.loads(out.strip().splitlines()[-1])["ok"], True)
+        self.db.execute("PRAGMA user_version = %d" % (len(store.MIGRATIONS) + 1))
+        rc, out = self.cli("selfcheck")
+        self.assertEqual(rc, 1)
+        self.assertIs(json.loads(out.strip().splitlines()[-1])["ok"], False)

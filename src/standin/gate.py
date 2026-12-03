@@ -1,13 +1,13 @@
 """发送闸门：一条工人动作能不能发，逐项检查，返回放行或拒绝码。
 
-管：会话、白名单、来源消息、锁、机主让路、正文规则、承诺兜底、发送时段、频率、模式、身份声明，
+管：会话、白名单、来源消息、锁、机主让路、正文规则、承诺兜底、发送时段、频率、模式、发送权限、身份声明，
 任何一项读不全都算不过（fail closed）。
 不管：真正的发送和记账（outbox）、草稿和通知的落库（loop 按 disposition 处理）。
 """
 
 import os, re, unicodedata
 
-from standin import clock as clockmod, outbox, owner, store
+from standin import clock as clockmod, lark as larkmod, outbox, owner, store
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FIRST_WINDOW_S = 12 * 3600  # disclose = first 时，同一会话多久内不再重复声明
@@ -20,7 +20,7 @@ DISPOSITION = {
     "text_secret": "draft", "text_id": "redo", "text_path": "draft", "text_at_all": "redo",
     "text_cred_url": "draft", "text_markdown": "redo", "text_denied": "draft", "needs_owner": "escalate",
     "text_control": "redo",
-    "outside_hours": "draft", "rate_limited": "draft", "approval_invalid": "drop",
+    "outside_hours": "draft", "rate_limited": "draft", "approval_invalid": "drop", "missing_scope": "draft",
 }
 
 class Verdict:
@@ -45,8 +45,15 @@ def check(db, cfg, lark, clock, batch, action, mode, approved=False, stop=False)
           and ("outside_hours", "不在发送时段内")
           or _rate(db, cfg, chat_id, now)
           or _owner(db, cfg, lark, batch, ids, now)  # 放在最后（模式之前），离真正发送最近
-          or mode != "live" and not (mode == "notify" and approved) and ("not_live", "当前模式 %s 不发送" % mode))
+          or not (mode == "notify" and approved) and _live(db, cfg, lark, mode, now)
+          or _scopes(db, cfg, lark, now))  # 只有真要发时才核发送权限
     return Verdict(False, no[0], no[1], final, DISPOSITION[no[0]]) if no else Verdict(True, None, "", final, "send")
+
+def _live(db, cfg, lark, mode, now):
+    """全自动：带机器人看模式；免机器人还要口令群核对有效，过期就现核，读不到算读不全（下轮再来）。lark 为 None 时只看缓存。"""
+    ok = mode == "live" and (cfg.owner.bot or owner.control_ok(db, cfg, lark, now))
+    return None if ok else ("read_failed", "口令群这会儿核对不了，下轮再试") if ok is None else \
+        ("not_live", "当前模式 %s 不发送" % mode if mode != "live" else "口令群核对没过，全自动不发")
 
 def _approval(db, batch, action):
     """票据路径的最后一道核对：票据仍有效、草稿仍 open、正文哈希和票据一致。"""
@@ -89,6 +96,13 @@ def _owner(db, cfg, lark, batch, ids, now):
         return "read_failed", "发送前读会话没读全"
     if spoke:
         return "owner_replied", "机主已在会话里说过话"
+
+def _scopes(db, cfg, lark, now):
+    """缺发送权限就拒发并说清缺哪项、怎么补。"""
+    miss = owner.send_missing(db, cfg, lark, now)
+    if miss:
+        return "missing_scope", "缺发送权限 %s。修法：请管理员按 docs/ADMIN.zh.md 开通后重新登录：%s" % (
+            miss, lark.login(larkmod.scopes_for(cfg, True)))
 
 _ID_RE = re.compile(r"(?<![A-Za-z0-9])(ou|oc|om|cli)_[A-Za-z0-9_-]{6,}")
 _PATH_RE = re.compile(r"/Users/|/home/|/root/|[Cc]:\\Users\\")

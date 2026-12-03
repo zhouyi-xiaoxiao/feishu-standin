@@ -42,6 +42,7 @@ BASE_CONFIG = {
     "agent": {"runtime": "command", "command": None,
               "env_passthrough": "FAKE_AGENT_SCRIPT FAKE_AGENT_STATE FAKE_AGENT_CALLS"},
     "owner_aware": {},
+    "update": {"auto": "off"},  # 测试里绝不碰真实仓库；静默升级的测试用临时目录里的本地仓库
 }
 
 
@@ -58,7 +59,7 @@ class StandinTestCase(unittest.TestCase):
         self.clock = clockmod.FakeClock(START)
         env = {"HOME": self.home, "FAKE_LARK_WORLD": self.world.path, "STANDIN_CONFIG": self.ini_path,
                "FAKE_AGENT_STATE": os.path.join(self.tmp, "agent.state"),
-               "FAKE_AGENT_CALLS": os.path.join(self.tmp, "agent.calls.jsonl")}
+               "FAKE_AGENT_CALLS": os.path.join(self.tmp, "agent.calls.jsonl"), "STANDIN_AUTO_UPDATE": "off"}
         self._env = mock.patch.dict(os.environ, env)
         self._env.start()
         for k in ("STANDIN_TEST_CRASH_AT", "STANDIN_TEST_NOW", "FAKE_LARK_CALLS", "FAKE_AGENT_SCRIPT"):

@@ -22,6 +22,14 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 - `tick` 演练：扫描白名单会话，本人回过的让路，寒暄跳过；白名单外私聊和群里 @我 按间隔读。读它们的那一轮约 40 秒、50 次命令行调用，其余每轮约 10 秒、6 到 7 次。
 - Claude Code 工人默认不读用户级设置和全局说明文件（带不带 `--setting-sources ""` 各跑一次，对比工人上下文的大小）。
 
+0.2.0 的免机器人选项在同一个租户里另外演练过一遍（壳只放行读操作和发往口令群的消息，口令群是一个只有本人的群）：
+
+- `init --no-bot --control-chat`：读到本人身份，口令群核对通过（`im chats get` 用本人身份读得到）。
+- `doctor` 各项通过；`doctor --send-test` 真的往口令群发了一条，读回一致。
+- 在口令群里以本人身份发「状态」「停」「开」，各跑一轮都执行了。演练模式下回执只记在本机（`notices.txt`），notify 模式下回执发进口令群。
+- 它自己发进口令群的消息都按消息 id 记成自己的，再跑一轮没有被当成口令。
+- 白名单为空时 `mode live` 被拒。
+
 没有在真实租户里验证、只有自动测试的：
 
 - 真发：live 模式的代回、notify 模式下批准草稿后的发送、发送后的读回和对账、锁会话。
@@ -29,6 +37,9 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 - 定时服务的安装和常驻运行。
 - Codex 运行时：演练机的 Codex 靠用户配置里的自定义服务商登录，standin 传的 `--ignore-user-config` 会跳过它，`doctor --deep` 的冒烟超时，没跑通。
 - Linux、国际版 Lark。
+- 免机器人选项里没走过的：草稿通知发进口令群以及在群里回「发 N」「不发 N」（演练时白名单会话都是本人已经回过，让路了，没有产生草稿）、全自动代回、口令群失效后的降级（群里进了别人）、没配口令群时的系统通知弹窗、用 `lark-cli config init --new` 新建又不发布版本的应用。
+- 自动升级：只用临时目录里的本地 git 仓库当远端测过，没有经 https 或 ssh 从真实的代码托管站拉过。
+- `examples/agent_http.py`：只对本机起的假 HTTP 服务测过。
 
 演练暴露过的问题都改了并补了测试，例如：`whoami` 和 `auth status` 的输出没有 `ok` 字段、键名是驼峰；`auth status` 不带 `--verify` 时不给机器人的 openId；一个账号里有十几个机器人私聊；每轮都读白名单外私聊太慢。假命令行的输出结构现在和 1.0.100 的真实输出逐键对齐（`tests/test_fake_shapes.py`）。
 
@@ -204,7 +215,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 库坏了：停下、走本机通知，不新建空库；库丢了也不重建 | `test_e2e.Guards.test_broken_db_stops_and_uses_local_fallback`、`test_e2e.Guards.test_missing_db_is_not_recreated`、`test_store.OpenTest.test_never_recreates_lost_db`、`test_store.OpenTest.test_corrupt_db_raises_and_is_left_alone`、`test_store.OpenTest.test_refuses_to_create_without_flag` |
 | WAL、增量回收、secure_delete；目录 700、文件 600 | `test_store.OpenTest.test_create_sets_pragmas_and_permissions`、`test_store.OpenTest.test_reopen_keeps_data_and_version` |
 | 每 6 小时 quick_check | `test_store.OpenTest.test_quick_check_runs_every_six_hours` |
-| 过期原文清空，哈希留着 | `test_store.SchemaTest.test_purge_clears_old_text_keeps_hash` |
+| 过期原文清空，哈希留着；给你的通知过期也清空正文，还没发出的不再发 | `test_store.SchemaTest.test_purge_clears_old_text_keeps_hash`、`test_store.SchemaTest.test_purge_clears_unsent_notices_too` |
 | 日志不记正文，文件 600；脱敏 | `test_store.TextAndLogTest.test_log_event_has_no_text_and_is_private`、`test_store.TextAndLogTest.test_redact`、`test_outbox.Deliver.test_log_has_no_body` |
 | 写事务失败整体回滚 | `test_store.SchemaTest.test_tx_rolls_back` |
 
@@ -249,3 +260,60 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 前台循环 `run`：每轮一行摘要；一轮跑完才开始下一轮，另一轮持锁时跳过；SIGINT、SIGTERM、SIGHUP 干净退出，终止在跑的工人（含孙进程），不计次；本轮起草好的回复和批准票据不再发出，存成 `stopped` 草稿 | `test_e2e.RunLoop.test_one_summary_line_per_round`、`test_e2e.RunLoop.test_round_skipped_while_another_tick_holds_lock`、`test_e2e.RunLoop.test_sigint_while_waiting_exits_cleanly`、`test_e2e.RunLoop.test_sigterm_kills_running_worker_and_exits`、`test_redteam.RunLoopSafety.test_terminal_hangup_does_not_orphan_workers`、`test_e2e.RunLoop.test_signal_after_drafting_keeps_reply_as_stopped_draft`、`test_e2e.RunLoop.test_signal_before_approved_draft_is_sent_keeps_it_unsent`、`test_e2e.RunLoop.test_sigint_with_one_reply_drafted_and_one_worker_hanging_sends_nothing` |
 | `run` 一轮出错不退出：摘要写原因，脱敏的调用栈写 stderr，连续 3 轮出错本机通知一次；STOP 和演练照样生效 | `test_redteam.RunLoopSafety.test_exception_keeps_loop_and_is_reported`、`test_e2e.RunLoop.test_repeated_round_errors_alert_owner_once`、`test_redteam.RunLoopSafety.test_stop_file_respected`、`test_redteam.RunLoopSafety.test_dry_run_mode_respected` |
 | `service install` 默认只打印，`--apply` 才写入并加载；launchd、systemd、cron 三种；PATH、HOME、USER 写全 | `test_service.ServiceTest.test_preview_writes_nothing`、`test_cli.Commands.test_service_install_only_prints_by_default`、`test_service.ServiceTest.test_launchd_plist`、`test_service.ServiceTest.test_systemd_units`、`test_service.ServiceTest.test_cron_line`、`test_service.ServiceTest.test_apply_launchd`、`test_service.ServiceTest.test_apply_systemd_and_uninstall`、`test_service.ServiceTest.test_apply_cron_merges_and_replaces`、`test_service.ServiceTest.test_detect_kind` |
+
+## 免机器人选项
+
+| 能力 | 测试 |
+|---|---|
+| `init --no-bot` 写 `bot = off`、`groups = ignore`，不要求机器人私聊，整个过程没有机器人身份的调用、不读机器人私聊 | `test_nobot.InitNoBot.test_init_no_bot_writes_config_and_never_touches_bot` |
+| 打印的登录命令只要当前用法需要的权限 | `test_nobot.InitNoBot.test_init_login_hint_only_asks_for_what_is_used`、`test_nobot.ScopesTest.test_scopes_follow_usage` |
+| `lark_profile` 留空时不带 `--profile`，用飞书命令行当前默认的那个；`init --no-bot` 不给 `--profile` 时就是留空（照 README 1A 原样走一遍能过），给了已有的 profile 名就用它；带机器人时默认仍是 `standin`。假命令行核对传进来的 profile 和登录的是不是同一个 | `test_nobot.InitNoBot.test_empty_profile_means_cli_default`、`test_nobot.InitNoBot.test_readme_1a_as_written_uses_cli_default_profile`、`test_nobot.InitNoBot.test_existing_named_profile_and_strict_fake`、`test_nobot.InitNoBot.test_bot_on_init_default_profile_unchanged` |
+| 一整轮 tick 不产生机器人身份的调用、不读机器人私聊；没有口令群时通知走本机并追加到 `notices.txt`，演练模式也一样 | `test_nobot.OffTick.test_round_never_uses_bot_and_notices_go_local`、`test_nobot.OffTick.test_dry_run_notices_also_local` |
+| `status` 说本机通知有几条没看、记在哪；`notices.txt` 按 `retention_days` 清理 | `test_nobot.OffTick.test_status_counts_unseen_local_notices`、`test_nobot.OffTick.test_notice_file_follows_retention` |
+| 没有口令群时 `mode live` 拒绝；库里被直接写成 live 也一条不发，降回 notify 并本机通知；能发出去的只有 notify 下逐条 `approve` 的草稿 | `test_nobot.OffTick.test_live_refused_and_forced_live_is_downgraded`、`test_nobot.OffTick.test_cli_approve_sends_in_notify_without_control_chat` |
+| 权限按用法查：缺发送权限时 `approve` 直接说缺哪项，闸门拒发（`missing_scope`）并通知；`doctor` 演练模式下不要求发送权限，notify 给 ⚠、live 给 ✘ | `test_nobot.OffTick.test_approve_refused_without_send_scope`、`test_nobot.OffTick.test_gate_refuses_send_without_scope`、`test_nobot.DoctorNoBot.test_bot_items_are_not_enabled_and_send_scopes_by_mode` |
+| `doctor` 里机器人几项显示「未启用（免机器人选项）」，口令群单列；`--send-test` 往口令群发，没有口令群时说不适用 | `test_nobot.DoctorNoBot.test_bot_items_are_not_enabled_and_send_scopes_by_mode`、`test_nobot.DoctorNoBot.test_control_chat_checked_and_send_test` |
+
+## 口令群
+
+| 能力 | 测试 |
+|---|---|
+| `init --control-chat` 和 `control` 按群名或 chat_id 设置，重名报错；设置时核对，不合格不写配置；`control off` 取消；`bot = on` 时拒绝 | `test_nobot.InitNoBot.test_init_with_control_chat_by_name`、`test_nobot.InitNoBot.test_init_control_chat_name_clash_and_bad_group`、`test_nobot.ControlCommand.test_set_and_clear_control_chat_later` |
+| 独群核对：群里 2 个人、有机器人、有智能体、公开群、外部群、群主不是你、群状态不正常、同时在白名单里，各自都拒；私聊不算；读不到（含缺 `chat_type`）算读不到 | `test_nobot.ControlCheck.test_solo_group_passes`、`test_nobot.ControlCheck.test_each_problem_is_rejected`、`test_nobot.ControlCheck.test_public_group_rejected_and_missing_chat_type_unread`、`test_nobot.ControlCheck.test_p2p_and_unreadable` |
+| 口令群里出现不是你发的消息：不等缓存过期马上重核，群里有了别人就停用、降回 notify，这一轮不发 | `test_nobot.ControlTick.test_stranger_message_triggers_recheck_at_once` |
+| 全自动的闸门遇到过期的核对结果就现核：缓存恰好在读口令和过闸门之间过期，照常发，不降成草稿；现核读不到算读不全，下一轮再来 | `test_nobot.ControlTick.test_cache_expiring_between_commands_and_gate_still_sends`、`test_nobot.ControlTick.test_gate_live_needs_fresh_control_check` |
+| `auth check` 的输出看不懂：`mode live` 拒绝；运行中照常走（缺权限时飞书会拒），但通知你一次 | `test_nobot.ControlTick.test_live_refused_when_auth_check_unreadable`、`test_nobot.ControlTick.test_unreadable_auth_check_alerts_once` |
+| 全自动下回复照常代发，抄送和通知只以本人身份发到口令群 | `test_nobot.ControlTick.test_live_replies_and_cc_goes_to_control_chat_only` |
+| 口令群里的「停」生效；不是你发的消息不执行 | `test_nobot.ControlTick.test_stop_from_control_chat_and_strangers_ignored` |
+| 自己发进口令群的通知按消息 id 跳过，全文恰好等于一句口令也不执行 | `test_nobot.ControlTick.test_own_notice_is_never_a_command` |
+| notify 模式下在口令群回「发 N」放行草稿 | `test_nobot.ControlTick.test_approve_from_control_chat_in_notify` |
+| 群里后来有了别人：核对过期后重核，这一轮不发，停用口令群、降回 notify、本机告警写明原因，之后不再往这个群发 | `test_nobot.ControlTick.test_group_gets_a_member_then_downgrade` |
+| 读不到群信息：这一轮什么都不发，只告警一次，不降级；恢复后照常 | `test_nobot.ControlTick.test_unreadable_control_chat_holds_the_round` |
+| 往群里发消息只有一条代码路径，目标不是配置的口令群或核对过期一律拒绝 | `test_nobot.ControlTick.test_post_control_refuses_any_other_chat`、`test_nobot.ControlTick.test_only_one_code_path_sends_to_a_chat`、`test_nobot.ControlTick.test_gate_live_needs_fresh_control_check` |
+| 假命令行的 `im chats get` 输出结构和真实输出一致（人数是字符串） | `test_fake_shapes.FakeShapeTest.test_every_command_matches_real_structure` |
+
+## 自动升级
+
+| 能力 | 测试 |
+|---|---|
+| 快进到 `origin` 上最高的发布标签，升级成功不发通知；`status` 显示结果 | `test_update.Upgrade.test_fast_forwards_to_highest_tag_and_logs`、`test_update.Commands.test_update_check_and_update_by_hand_even_with_auto_off` |
+| `update --check` 只看不动；`update` 手动升级，`auto = off` 时也能用 | `test_update.Upgrade.test_check_only_does_not_move`、`test_update.Commands.test_update_check_and_update_by_hand_even_with_auto_off` |
+| 只认 `vX.Y.Z`，不合规的标签名和更低的版本都忽略 | `test_update.Upgrade.test_invalid_and_lower_tags_ignored`、`test_update.Upgrade.test_tag_names_must_be_exactly_vxyz` |
+| 自检不过就退回原来的提交，标签记成坏的不再试，只告警一次 | `test_update.Upgrade.test_failed_selfcheck_rolls_back_marks_bad_and_alerts_once` |
+| `selfcheck` 只读打开库，库比代码新时不过 | `test_update.Commands.test_selfcheck_reads_db_without_writing_and_refuses_newer_db` |
+| 不跑仓库钩子；未跟踪的文件升级和回滚都不碰；新版本要放的文件和本地被忽略的文件同名时跳过、不覆盖；环境里的 `GIT_DIR` 之类不能把操作引到别处 | `test_update.Upgrade.test_repo_hooks_never_run`、`test_update.Upgrade.test_untracked_files_survive_upgrade_and_rollback`、`test_update.Interrupted.test_ignored_local_file_with_same_path_blocks_upgrade`、`test_update.Auto.test_git_env_cannot_redirect` |
+| 候选标签只来自 `origin` 现在的标签：本地自建的、origin 上已删的不算；origin 挪过标签、本地有同名标签都不挡后面的升级；最高的不是后代就退到下一个是后代的，并写明跳过了哪个 | `test_update.OriginOnly.test_local_and_deleted_tags_are_not_candidates`、`test_update.OriginOnly.test_moved_or_clashing_local_tag_does_not_block_updates`、`test_update.OriginOnly.test_falls_back_to_next_descendant_and_names_the_skipped_tag` |
+| 快进失败退回原来的提交；快进后、自检前被杀，下次启动补跑自检（不过就退回）；写了一半的工作区退回原样；退不回去记成 `rollback_failed`，告警里写明手动命令，下次再试 | `test_update.Interrupted.test_merge_failure_resets_to_old`、`test_update.Interrupted.test_killed_after_merge_runs_selfcheck_next_start`、`test_update.Interrupted.test_killed_after_merge_with_bad_release_rolls_back`、`test_update.Interrupted.test_killed_mid_checkout_resets_worktree`、`test_update.Interrupted.test_failed_rollback_is_reported_not_hidden` |
+| git 脱离控制终端运行，超时连它起的子进程一起杀 | `test_update.GitCalls.test_runs_without_a_controlling_terminal`、`test_update.GitCalls.test_timeout_kills_the_whole_process_group` |
+| 被跟踪的文件有改动、游离 HEAD、标签不是后代、不是 git 检出（或只是别人仓库的子目录）、没有 origin、取标签失败，都跳过并给出原因 | `test_update.Skips.test_dirty_tree`、`test_update.Skips.test_detached_head`、`test_update.Skips.test_local_commit_means_not_descendant`、`test_update.Skips.test_not_a_checkout_or_inside_someone_elses_repo`、`test_update.Skips.test_no_origin`、`test_update.Skips.test_fetch_failure` |
+| 有在途发送、没用完的批准、在跑的工人时不升 | `test_update.Skips.test_busy_with_inflight_send_or_open_approval` |
+| `auto = off`（配置或环境变量）不取标签；间隔没到不取 | `test_update.Auto.test_off_by_config_or_env_never_fetches`、`test_update.Auto.test_auto_runs_then_waits_for_interval` |
+| 只在一轮开头做，升级了这一轮就结束；`run` 在这一轮之后重新执行自己；别处（手动 `update`）换过磁盘上的代码，`run` 下一轮开始前重新执行自己 | `test_update.LoopReexec.test_tick_ends_after_update_and_run_reexecs`、`test_update.RunPicksUpNewCode.test_run_reexecs_when_code_on_disk_changed` |
+
+## 接任意 OpenAI 兼容接口（examples/agent_http.py）
+
+| 能力 | 测试 |
+|---|---|
+| 提示词发到 `/chat/completions`，回答原样写到标准输出 | `test_agent_http.AgentHttp.test_success_writes_answer_verbatim` |
+| 超时、401、返回不是 JSON、缺环境变量、连不上：退出码非 0，标准错误一句话原因；密钥和提示词不出现在任何输出里 | `test_agent_http.AgentHttp.test_timeout`、`test_agent_http.AgentHttp.test_401`、`test_agent_http.AgentHttp.test_body_not_json`、`test_agent_http.AgentHttp.test_missing_env_and_unreachable` |
+| 不跟随重定向：密钥不会被带到别的地址，退出码非 0 | `test_agent_http.AgentHttp.test_redirect_not_followed_and_key_not_forwarded` |

@@ -156,9 +156,10 @@ def purge(db, retention_days, now):
     """过期原文置空（哈希和长度留着对账去重；还锁着的会话的 outbox 不清），删已结束的旧运行记录，再增量回收。"""
     where = {"messages": "ts < ? AND status != 'new'",
              "outbox": "updated_at < ? AND id NOT IN (SELECT outbox_id FROM chat_locks)",
-             "drafts": "created_at < ?", "notices": "created_at < ? AND state IN ('sent', 'dropped')"}
+             "drafts": "created_at < ?", "notices": "created_at < ?"}
     cut = now - retention_days * 86400
-    with tx(db):
+    with tx(db):  # 过了保留期还没发的通知（含别人消息的摘要）不再发，正文一样清空
+        db.execute("UPDATE notices SET state = 'dropped' WHERE state IN ('queued', 'digest') AND created_at < ?", (cut,))
         counts = {t: db.execute("UPDATE %s SET text = NULL WHERE text IS NOT NULL AND %s" % (t, w), (cut,)).rowcount
                   for t, w in where.items()}
         counts["runs"] = db.execute("DELETE FROM runs WHERE started < ? AND ended IS NOT NULL", (cut,)).rowcount

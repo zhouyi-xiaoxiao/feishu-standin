@@ -1,6 +1,6 @@
 """飞书命令行（@larksuite/cli）的唯一调用口。
 
-管：组参数（都带 --profile，能带 --as 的都带）、正文走 stdin、超时、信封解析、结果归五类、字段宽松解析、分页读；不管要不要发、怎么记账（outbox 管），也不重试。
+管：组参数（配了 profile 就带 --profile，能带 --as 的都带）、正文走 stdin、超时、信封解析、结果归五类、字段宽松解析、分页读；不管要不要发、怎么记账（outbox 管），也不重试。
 归类原则：只有请求根本没发出才是 local_error，只有服务端带错误码的 ok:false 才是 business_error 或 auth；其余一律 unknown（消息可能已发出）。
 「看状态」的命令（whoami、auth status、auth check、doctor）的输出不一定带 ok 字段：rc 为 0 且是 JSON 对象就算成功；读消息、发消息只认 ok == true。
 写命令的返回带 dry_run: true 说明只是演练（例如命令行外面套了只读壳）：没要演练时一律当「没发出」，绝不记成已发。
@@ -17,6 +17,16 @@ LOCAL_TYPES = {"validation", "config", "usage", "argument", "flag"}
 _USAGE_RE = re.compile(r"unknown (flag|shorthand flag|command)|required flag|invalid argument|"
                        r"flag needs an argument|accepts \d+ arg|mutually exclusive", re.I)
 MAX_IDEM = 50
+# 用户权限按用法要：读私聊总要；群里 @我 要转告才要搜索；会真发（live、批准的草稿、往口令群发通知）才要发送的两项
+READ_SCOPES, SEARCH_SCOPE, SEND_SCOPES = ("im:message:readonly", "im:chat:read"), "search:message", ("im:message", "im:message.send_as_user")
+
+def scopes_for(cfg, sending):
+    return READ_SCOPES + (SEARCH_SCOPE,) * (cfg.reply.groups == "notify") + SEND_SCOPES * bool(sending)
+
+def missing_scopes(r):
+    """auth check 的结果里缺哪些权限（列表）；读不出返回 None。"""
+    m = next((m for m in (r.envelope.get("missing"), r.data.get("missing")) if isinstance(m, list)), None)
+    return m if m is not None else [] if r.ok else None
 
 class LarkTimeout(Exception):
     pass
@@ -57,7 +67,7 @@ class Lark:
         """args 是 lark-cli 之后、身份参数之前的部分，例如 ["im", "+messages-mget", ...]。status：看状态的命令。"""
         if as_ and as_ not in ("user", "bot"):
             raise ValueError(as_)
-        argv = self.cmd + ["--profile", self.profile] + list(args) + (["--as", as_] if as_ else [])
+        argv = self.cmd + ["--profile", self.profile] * bool(self.profile) + list(args) + (["--as", as_] if as_ else [])
         env = dict(os.environ, TZ="UTC")  # 命令行按进程时区打印 create_time；固定成 UTC 才能无歧义地解析
         try:
             rc, out, err = (self._runner or default_runner)(argv, stdin, env, timeout or self.timeout_s)
@@ -67,8 +77,13 @@ class Lark:
             return LarkResult(LOCAL, reason="spawn:%s" % type(e).__name__)
         return classify(rc, out, err, status)
 
-    def list_p2p_chats(self, page_size=50, page_token=None):
-        a = ["im", "+chat-list", "--types", "p2p", "--sort", "active_time", "--page-size", str(page_size)]
+    def prefix(self):  # 给人看的命令前缀；profile 留空时用飞书命令行当前默认的那个
+        return " ".join(self.cmd + ["--profile", self.profile] * bool(self.profile))
+    def login(self, scopes):
+        return '%s auth login --scope "%s"' % (self.prefix(), " ".join(scopes))
+
+    def list_p2p_chats(self, page_size=50, page_token=None, types="p2p"):
+        a = ["im", "+chat-list", "--types", types, "--sort", "active_time", "--page-size", str(page_size)]
         return self.call(a + _opt("--page-token", page_token or None), as_="user")
     def list_messages(self, chat_id, start_ts=None, end_ts=None, order="asc", page_size=50, page_token=None,
                       as_="user"):
@@ -90,6 +105,10 @@ class Lark:
         return self._write(["im", "+messages-reply", "--message-id", message_id], text, idem_key, "user", dry_run)
     def send_to_user(self, open_id, text, idem_key, as_="bot", dry_run=False):
         return self._write(["im", "+messages-send", "--user-id", open_id], text, idem_key, as_, dry_run)
+    def send_to_chat(self, chat_id, text, idem_key, dry_run=False):  # 只有 owner.post_control 调它：目标只能是口令群
+        return self._write(["im", "+messages-send", "--chat-id", chat_id], text, idem_key, "user", dry_run)
+    def chat_info(self, chat_id):  # 群信息（人数、机器人数、群主、外部群等），口令群核对用
+        return self.call(["im", "chats", "get", "--params", json.dumps({"chat_id": chat_id})], as_="user")
 
     def _write(self, head, text, idem_key, as_, dry_run):
         if not idem_key or len(idem_key) > MAX_IDEM:

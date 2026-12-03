@@ -10,7 +10,7 @@ import textwrap
 import unittest
 
 from base import SRC, StandinTestCase
-from standin import store
+from standin import notify, store
 
 
 def mode_of(path):
@@ -159,6 +159,15 @@ class SchemaTest(StandinTestCase):
         self.assertEqual(self.db.execute("SELECT text_hash FROM outbox WHERE id = 1").fetchone()[0], "h")
         self.assertEqual(counts["drafts"], 1)
         self.assertEqual(counts["runs"], 1)
+
+    def test_purge_clears_unsent_notices_too(self):
+        # 演练模式（带机器人）下通知一直排着队；里面有别人消息的前 40 字，过了保留期也要清掉，不再发
+        now = self.clock.now()
+        for key, at in (("old", now - 20 * 86400), ("new", now - 3600)):
+            notify.enqueue(self.db, at, "other_chat", key, "阿红：有空吗")
+        store.purge(self.db, 14, now)
+        rows = dict(self.db.execute("SELECT key, state || ':' || coalesce(text, '-') FROM notices").fetchall())
+        self.assertEqual(rows, {"old": "dropped:-", "new": "queued:阿红：有空吗"})
 
 
 class LockTest(StandinTestCase):

@@ -1,6 +1,6 @@
-"""机主：机器人私聊口令、先等机主自己回、本人已回就让路、安静时段、停机开关。
+"""机主：机器人私聊或口令群里的口令、口令群核对和往口令群发通知、先等机主自己回、本人已回就让路、停机开关。
 
-管：口令读取与四个条件、STOP 文件、wait_for_owner_s、三个让路时点（挑批次时看登记的发言、派工人前现读一次会话、发送前再现读一次）、
+管：口令读取与四个条件、口令群（免机器人选项下只有机主一个人的群）的独群核对、往群里发消息的唯一出口、发送权限核对、STOP 文件、wait_for_owner_s、三个让路时点（挑批次时看登记的发言、派工人前现读一次会话、发送前再现读一次）、
 派工人前读到的上下文里每条是谁说的（对方、机主本人、助手代发）、「机主名下的消息哪些是助手代发的」、quiet_hours。
 不管：口令执行里的发送（approve 只写票据，见 outbox.create_approval）、通知的合并和发送（notify）。助手代发的回复也挂在机主名下，当成机主发言会让后面的消息全部让路，
 所以先按 outbox 里记的 sent_msg_id 排除；结果不明、id 还没回填的，按对账窗口内正文哈希一致排除。
@@ -13,6 +13,8 @@ from standin import lark as larkmod, notify, outbox, store, worker
 COMMANDS = {"停": "stop", "开": "start", "状态": "status", "stop": "stop", "start": "start", "status": "status"}
 RECHECK_MIN_S, OVERLAP_S, FIRST_LOOK_S = 30, 120, 600  # RECHECK_MIN_S：发送前重读口令的节流间隔
 RECENT_PAGE = 50  # 派工人前现读的一页：最新的这么多条，够放下本批和它之前的上下文
+CTL_TTL_S = 600  # 口令群核对结果最多信这么久；过期后在读口令、发通知之前重新核对
+SCOPE_TTL_S = 300  # 发送权限的核对结果缓存多久：补了权限重新登录后最多等这么久
 # 这些状态的 outbox 行对应的消息可能已经出现在会话里（not_found 也可能是迟到）
 _MAYBE_OURS = ("pending", "sent", "unknown", "sent_unverified", "duplicate", "not_found", "resolved_sent")
 _T = {"stop": "已停：不再派工人、不再发送。发「开」恢复。", "start": "已恢复。", "send": "草稿 %d 已批准，下一轮发出。",
@@ -32,38 +34,121 @@ def parse_command(text):
     return ("send" if (m.group(1) or m.group(2)) in ("发", "send") else "drop", int(m.group(3))) if m else None
 
 def read_commands(db, cfg, lark, clock):
-    """读新口令，返回 [(msg_id, cmd, arg)]，读失败 None。会话、发送人、晚于安装时间、整句匹配四个条件都满足才算。"""
-    out, now, bot = [], clock.now(), cfg.owner.bot_chat_id
-    if not bot:
+    """读新口令，返回 [(msg_id, cmd, arg)]，读失败 None。会话、发送人、晚于安装时间、整句匹配四个条件都满足才算。
+    口令会话：带机器人时是机器人私聊；免机器人时是核对通过的口令群（核对不过或读不到返回 None：这一轮什么都不发）；
+    两样都没有返回 []：停、开、批准只走命令行。工具自己发进口令群的通知按消息 id 跳过。"""
+    out, now, chat = [], clock.now(), command_chat(db, cfg)
+    if not chat:
         return []
-    floor = _minute(store.installed_at(db))  # 时间只到分钟：安装那一分钟发的口令也认，否则装完马上发「停」会被当成旧消息
-    start = max(floor, db.execute("SELECT coalesce((SELECT from_ts FROM cursors WHERE source = 'bot'), ?)",
-                                  (now - FIRST_LOOK_S,)).fetchone()[0])
-    store.set_meta(db, "bot_cmds_read_at", now)  # 记的是「试过」：读失败时也按 30 秒节流，不在每次发送前狂读
-    msgs, complete, err = lark.read_chat(bot, start, as_="user")
-    if not complete and (err is not None or not msgs):  # 记下连续失败的起点，loop 据此判断要不要告警
-        db.execute("INSERT INTO cursors(source, fail_count, first_fail_at, updated_at) VALUES('bot', 1, ?, ?) "
-                   "ON CONFLICT(source) DO UPDATE SET fail_count = fail_count + 1, first_fail_at = "
-                   "coalesce(first_fail_at, excluded.first_fail_at), updated_at = excluded.updated_at", (now, now))
-        first = db.execute("SELECT first_fail_at FROM cursors WHERE source = 'bot'").fetchone()[0]
-        notify.alert(db, now, "bot_unreadable", now - first >= 600, "读不到机器人私聊，看不到你的口令，已暂停代发")  # 偶尔失败一次不打扰
+    src = "bot" if cfg.owner.bot else "control"
+    if not cfg.owner.bot and not control_ok(db, cfg, lark, now):
+        store.set_meta(db, "bot_cmds_read_at", now)
         return None
-    notify.alert(db, now, "bot_unreadable", False, "机器人私聊恢复可读")
+    floor = _minute(store.installed_at(db))  # 时间只到分钟：安装那一分钟发的口令也认，否则装完马上发「停」会被当成旧消息
+    start = max(floor, db.execute("SELECT coalesce((SELECT from_ts FROM cursors WHERE source = ?), ?)",
+                                  (src, now - FIRST_LOOK_S)).fetchone()[0])
+    store.set_meta(db, "bot_cmds_read_at", now)  # 记的是「试过」：读失败时也按 30 秒节流，不在每次发送前狂读
+    msgs, complete, err = lark.read_chat(chat, start, as_="user")
+    if not complete and (err is not None or not msgs):  # 记下连续失败的起点，loop 据此判断要不要告警
+        db.execute("INSERT INTO cursors(source, fail_count, first_fail_at, updated_at) VALUES(?, 1, ?, ?) "
+                   "ON CONFLICT(source) DO UPDATE SET fail_count = fail_count + 1, first_fail_at = "
+                   "coalesce(first_fail_at, excluded.first_fail_at), updated_at = excluded.updated_at", (src, now, now))
+        first = db.execute("SELECT first_fail_at FROM cursors WHERE source = ?", (src,)).fetchone()[0]
+        notify.alert(db, now, "bot_unreadable", now - first >= 600, "读不到口令会话，看不到你的口令，已暂停代发")  # 偶尔失败一次不打扰
+        return None
+    notify.alert(db, now, "bot_unreadable", False, "口令会话恢复可读")
+    if not cfg.owner.bot and any(larkmod.sender_id(m) not in (cfg.owner.open_id, "", None) and m.get("msg_type") != "system"
+                                 for m in msgs):  # 口令群里有了别人的话：不等缓存过期，现在就重新核对
+        if db.execute("DELETE FROM meta WHERE k IN ('ctl_ok', 'ctl_ok_at')") and not control_ok(db, cfg, lark, now):
+            return None
     with store.tx(db):
         for m in msgs:
             ts, hit = larkmod.parse_time(m.get("create_time")), parse_command(larkmod.message_text(m))
             if (larkmod.sender_id(m) == cfg.owner.open_id and ts is not None and ts >= floor and not m.get("deleted")
-                    and str(m.get("chat_id") or bot) == bot and hit and m.get("message_id")
+                    and str(m.get("chat_id") or chat) == chat and hit and m.get("message_id")
                     and db.execute("INSERT OR IGNORE INTO bot_cmds(msg_id, cmd, arg, at) VALUES(?, ?, ?, ?)",
                                    (m["message_id"], hit[0], hit[1], now)).rowcount == 1):
                 out.append((m["message_id"], *hit))
         # 游标按读到的服务端时间推进，不超过本机「现在」减重叠：本机时钟快了又被校正回来时，口令不会落在游标之前
         seen = [_minute(t) for t in (larkmod.parse_time(m.get("create_time")) for m in msgs) if t is not None]
         nxt = min(now - OVERLAP_S, max(seen, default=start)) if complete else max(seen, default=start)
-        db.execute("INSERT INTO cursors(source, from_ts, updated_at) VALUES('bot', ?, ?) ON CONFLICT(source) "
+        db.execute("INSERT INTO cursors(source, from_ts, updated_at) VALUES(?, ?, ?) ON CONFLICT(source) "
                    "DO UPDATE SET from_ts = excluded.from_ts, fail_count = 0, first_fail_at = NULL, "
-                   "updated_at = excluded.updated_at", (max(nxt, start), now))
+                   "updated_at = excluded.updated_at", (src, max(nxt, start), now))
     return out
+
+def command_chat(db, cfg):
+    """读口令的会话：带机器人时是机器人私聊；免机器人时是没被停用的口令群；都没有返回空串。"""
+    c = cfg.owner.bot_chat_id if cfg.owner.bot else cfg.owner.control_chat_id
+    return c if cfg.owner.bot or c and store.get_meta(db, "ctl_off") != c else ""
+
+def check_control(lark, chat_id, open_id, allow):
+    """独群核对（不碰库），返回 (ok | bad | unread, 原因)。bad 是明确不合格，unread 是读不到或字段不全。"""
+    r = lark.chat_info(chat_id)
+    d, n = r.data if r.ok else {}, lambda k: larkmod._int(d.get(k))  # 人数类字段是字符串
+    if any(d.get(k) in (None, "") for k in "chat_mode chat_type user_count bot_count owner_id external chat_status".split()) \
+            or d.get("owner_id_type", "open_id") != "open_id":
+        return "unread", "读不到完整的群信息（%s）" % (r.reason or "缺字段")
+    bad = [why for hit, why in (
+        (d["chat_mode"] != "group", "不是普通群（%s）" % d["chat_mode"]), (d["chat_type"] != "private", "是公开群，别人搜得到"),
+        (n("user_count") != 1, "群里有 %s 个人，只能有你自己" % d["user_count"]),
+        (n("bot_count") != 0, "群里有机器人"), ("agent_count" in d and n("agent_count") != 0, "群里有智能体"),
+        (d["external"] is not False, "是外部群"), (d["owner_id"] != open_id, "群主不是你"),
+        (d["chat_status"] != "normal", "群状态是 %s" % d["chat_status"]), (chat_id in allow, "它也在代回白名单里")) if hit]
+    return ("bad", "、".join(bad)) if bad else ("ok", "")
+
+def control_ok(db, cfg, lark, now):
+    """口令群核对在有效期内吗。lark 为 None 时只看缓存。过期就现核：通过 True；明确不合格 False（停用口令群、live 降回 notify、
+    告警写明原因）；读不到 None（这一轮什么都不发，状态变化时告警一次）。"""
+    chat = command_chat(db, cfg)
+    if cfg.owner.bot or not chat:
+        return False
+    if store.get_meta(db, "ctl_ok") == chat and now - float(store.get_meta(db, "ctl_ok_at", 0)) < CTL_TTL_S:
+        return True
+    if lark is None:
+        return False
+    state, why = check_control(lark, chat, cfg.owner.open_id, cfg.reply.allow)
+    db.execute("DELETE FROM meta WHERE k IN ('ctl_ok', 'ctl_ok_at')")
+    if state != "bad":
+        notify.alert(db, now, "control_unread", state == "unread", "口令群%s" % (why + "：这一轮什么都不发" if why else "恢复可读"))
+    if state == "ok":
+        store.set_meta(db, "ctl_ok", chat)
+        store.set_meta(db, "ctl_ok_at", now)
+        return True
+    if state == "unread":
+        return None
+    store.set_meta(db, "ctl_off", chat)
+    store.set_meta(db, "ctl_off_why", why)
+    live = store.current_mode(db, cfg) == "live"
+    if live:
+        store.record_mode(db, "notify", now, "auto", "control_bad")
+    notify.enqueue(db, now, "alert", "control_bad:%s:%r" % (chat, now), "口令群 %s 核对不过（%s），已停用：通知改走本机，口令只能用命令行%s。"
+                   "修法：新建一个只有你自己的群，再 ./standin control 群名" % (chat, why, "，全自动已降回 notify" * live), urgent=True)
+    return False
+
+def post_control(db, cfg, lark, clock, text, key):
+    """以机主身份往口令群发一条通知。全系统往群里发消息只有这一处：目标只能是配置的口令群，独群核对要在有效期内。"""
+    now, chat = clock.now(), command_chat(db, cfg)
+    if cfg.owner.bot or not chat or chat != cfg.owner.control_chat_id or not control_ok(db, cfg, lark, now):
+        return larkmod.LarkResult(larkmod.LOCAL, reason="control_refused")
+    r = lark.send_to_chat(chat, text, key)
+    if r.ok and r.data.get("message_id"):  # 这条也挂在机主名下：记下 id，读口令时当成处理过的跳过
+        db.execute("INSERT OR IGNORE INTO bot_cmds(msg_id, cmd, at) VALUES(?, 'self', ?)", (r.data["message_id"], now))
+    return r
+
+def send_missing(db, cfg, lark, now):
+    """缺的发送权限，空串表示齐了。结果缓存 SCOPE_TTL_S；auth check 读不出时沿用上次的结论（没有结论按齐了：
+    真发送时缺权限会被服务端明确拒绝，不会重发），并告诉机主一次权限状态读不出。"""
+    if now - float(store.get_meta(db, "send_scopes_at", 0) or 0) >= SCOPE_TTL_S:
+        miss = larkmod.missing_scopes(lark.auth_check(larkmod.SEND_SCOPES))
+        notify.alert(db, now, "scopes_unread", miss is None, "发送权限读不出（auth check 的输出看不懂），先照常发，缺权限时"
+                     "会被飞书拒掉转成草稿。修法：./standin doctor" if miss is None else "发送权限又读得出了")
+        if miss is not None:
+            store.set_meta(db, "send_scopes_at", now)
+            store.set_meta(db, "send_scopes_missing", " ".join(miss))
+            notify.alert(db, now, "send_scopes", bool(miss), "缺发送权限 %s，草稿和口令群通知发不出。修法：%s" % (
+                " ".join(miss), lark.login(larkmod.scopes_for(cfg, True))) if miss else "发送权限齐了")
+    return store.get_meta(db, "send_scopes_missing") or ""
 
 def apply_command(db, cfg, clock, cmd, arg):
     """执行一条口令，返回给机主的回执文本。stop 写 STOP 并终止在跑的工人；send 只写票据。"""
@@ -74,7 +159,7 @@ def apply_command(db, cfg, clock, cmd, arg):
         return _T[cmd]
     if cmd == "send":
         try:
-            outbox.create_approval(db, cfg, clock, arg, "bot")
+            outbox.create_approval(db, cfg, clock, arg, "bot" if cfg.owner.bot else "control")
         except outbox.ApprovalRefused as e:
             return _T["refused"] % (arg, e)
         return _T["send"] % arg
@@ -95,7 +180,7 @@ def bot_chat_wrong(db, cfg, lark):
     看不出来返回 False。应用机器人的 openId 记在库里，对不上时先现查一次再下结论。"""
     row = db.execute("SELECT peer_id FROM chats WHERE chat_id = ?", (cfg.owner.bot_chat_id,)).fetchone()
     peer, app = row and row["peer_id"], store.get_meta(db, "app_bot_id")
-    if not peer or app == peer:
+    if not cfg.owner.bot or not peer or app == peer:
         return False
     r = lark.auth_status(verify=True)
     app = (larkmod.identity(r.envelope, "bot").get("openId") if r.ok else None) or app

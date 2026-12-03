@@ -38,6 +38,7 @@ COMMANDS = {
                                 {"--dry-run"}, True),
     ("im", "+messages-send"): ({"--as", "--chat-id", "--user-id", "--text", "--idempotency-key", "--dry-run"},
                                {"--dry-run"}, True),
+    ("im", "chats", "get"): ({"--as", "--params", "--format", "--dry-run"}, {"--dry-run"}, True),
     ("auth", "status"): ({"--json", "--verify"}, {"--json", "--verify"}, False),
     ("auth", "check"): ({"--json", "--scope"}, {"--json"}, False),
     ("whoami",): ({"--as"}, set(), True),
@@ -131,7 +132,7 @@ def _dispatch(w, argv, stdin_text, env, rec):
     as_ = flags.get("--as")
     rec["as"] = as_
     if w.get("strict", True):
-        if profile is None:
+        if profile is None and w.get("profile", "standin") != "":  # 世界的 profile 是空串：用命令行当前默认的那个，不带 --profile
             _usage("standin contract: every call must pass --profile")
         if takes_as and as_ is None:
             _usage("standin contract: --as is required on %s" % rec["sub"])
@@ -543,6 +544,40 @@ def _persist(w, cid, me, text, parent, key):
     return m
 
 
+def h_chat_get(w, flags, as_, env):
+    """群信息。按真实输出：人数、机器人数、智能体数是字符串；external 是布尔；没有 meta。
+    世界里群的可选字段：external、owner（群主 open_id，缺省是机主）、status（缺省 normal）、agents（智能体个数）。"""
+    try:
+        cid = json.loads(flags.get("--params") or "{}")["chat_id"]
+    except (ValueError, KeyError, TypeError):
+        _usage("invalid argument for --params: need {\"chat_id\": ...}")
+    if flags.get("--format") not in (None, "json"):
+        _usage("invalid argument for --format")
+    if flags.get("--dry-run"):
+        _dry(w, as_, "im chats get", flags)
+    _check_identity(w, as_, "im:chat:read" if as_ == "user" else None)
+    if _take(w, "chat_info_error"):
+        _err(w, as_, "network", None, "read timeout")
+    c, me = w["chats"].get(cid), _who(w, as_)
+    if not c or me not in c["members"]:
+        _err(w, as_, "api", 232011, "operator is not in the chat")
+    owner = c.get("owner", w["owner"]["open_id"])
+    users = [x for x in c["members"] if x != "bot"]
+    perm = "all_members"
+    data = {"add_member_permission": perm, "agent_count": str(c.get("agents", 0)), "at_all_permission": perm,
+            "avatar": "https://example.invalid/avatar", "bot_count": str(len(c["members"]) - len(users)),
+            "bot_manager_id_list": [], "chat_mode": "p2p" if c["type"] == "p2p" else "group",
+            "chat_status": c.get("status", "normal"), "chat_tag": "inner", "chat_type": c.get("chat_type", "private"), "description": "",
+            "edit_permission": perm, "external": bool(c.get("external", False)), "group_message_type": "chat",
+            "hide_member_count_setting": "all_members", "i18n_names": {k: c.get("name", "") for k in ("en_us", "ja_jp", "zh_cn")},
+            "join_message_visibility": perm, "leave_message_visibility": perm, "membership_approval": "no_approval_required",
+            "moderation_permission": perm, "name": c.get("name", ""), "owner_id": owner, "owner_id_type": "open_id",
+            "pin_manage_setting": perm, "restricted_mode_setting": {"status": False}, "share_card_permission": "allowed",
+            "tenant_key": "fake_tenant", "urgent_setting": perm, "user_count": str(len(users)),
+            "user_manager_id_list": [], "video_conference_setting": perm}
+    raise _Out(0, json.dumps({"ok": True, "identity": as_, "data": data}, ensure_ascii=False) + "\n")
+
+
 def _send_data(m):
     return {"message_id": m["message_id"], "chat_id": m["chat_id"], "create_time": str(int(m["ts"]))}
 
@@ -614,6 +649,7 @@ HANDLERS = {
     ("im", "+messages-mget"): h_mget,
     ("im", "+messages-reply"): h_reply,
     ("im", "+messages-send"): h_send,
+    ("im", "chats", "get"): h_chat_get,
     ("auth", "status"): h_auth_status,
     ("auth", "check"): h_auth_check,
     ("whoami",): h_whoami,

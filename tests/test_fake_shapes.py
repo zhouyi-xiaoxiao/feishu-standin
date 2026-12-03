@@ -86,6 +86,20 @@ EXPECTED = {
                                           "body": {"content": '{"text": "示例"}', "msg_type": "text",
                                                    "receive_id": "ou_example", "uuid": "u"}}],
                                  "context": {"app_id": "cli_example", "user_open_id": "ou_example"}}},
+    # 群信息：人数类是字符串；restricted_mode_setting 里面的键真实输出没有记下来，这里只要求它是个对象
+    "chat_get": {"ok": True, "identity": "user",
+                 "data": {"add_member_permission": "all_members", "agent_count": "0", "at_all_permission": "all_members",
+                          "avatar": "https://example.invalid/a", "bot_count": "0", "bot_manager_id_list": [],
+                          "chat_mode": "group", "chat_status": "normal", "chat_tag": "inner", "chat_type": "private",
+                          "description": "", "edit_permission": "all_members", "external": False,
+                          "group_message_type": "chat", "hide_member_count_setting": "all_members",
+                          "i18n_names": {"en_us": "示例", "ja_jp": "示例", "zh_cn": "示例"},
+                          "join_message_visibility": "all_members", "leave_message_visibility": "all_members",
+                          "membership_approval": "no_approval_required", "moderation_permission": "all_members",
+                          "name": "示例", "owner_id": "ou_example", "owner_id_type": "open_id",
+                          "pin_manage_setting": "all_members", "restricted_mode_setting": {"status": False},
+                          "share_card_permission": "allowed", "tenant_key": "tenant_x", "urgent_setting": "all_members",
+                          "user_count": "1", "user_manager_id_list": [], "video_conference_setting": "all_members"}},
 }
 
 
@@ -95,6 +109,7 @@ class FakeShapeTest(StandinTestCase):
         self.src = self.world.post(self.aming, "ou_fake_aming", "明天几点")
         g = self.world.add_group("oc_fake_grp", "项目群", ["ou_fake_aming"])
         self.at = self.world.post(g, "ou_fake_aming", "@小周 看下", mentions=[OWNER_ID])
+        self.world.add_solo_group()
 
     def run_fake(self, *args, stdin=None):
         rc, out, err = fakelark.main(["--profile", "standin"] + list(args), stdin, dict(os.environ, TZ="UTC"))
@@ -118,6 +133,7 @@ class FakeShapeTest(StandinTestCase):
                                           "--no-reactions", "--as", "user"),
             "reply_dryrun": self.run_fake("im", "+messages-reply", "--message-id", self.src, "--text", "-",
                                           "--idempotency-key", "sd-0", "--dry-run", "--as", "user", stdin="示例"),
+            "chat_get": self.run_fake("im", "chats", "get", "--params", '{"chat_id": "oc_fake_solo"}', "--as", "user"),
             "send_bot_dryrun": self.run_fake("im", "+messages-send", "--user-id", OWNER_ID, "--text", "-",
                                              "--idempotency-key", "sd-1", "--dry-run", "--as", "bot", stdin="示例"),
         }

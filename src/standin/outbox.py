@@ -94,7 +94,7 @@ def deliver(db, cfg, lark, clock, chat_id, source_msg_id, covers, text, via="tic
             db.execute("INSERT OR IGNORE INTO chat_locks(chat_id, outbox_id, since, reason) VALUES(?,?,?,?)",
                        (row["chat_id"], oid, now, state))
         if state == "failed":
-            _to_draft(db, row, now, notes, "send_failed", "发送失败（%s），没有自动重发" % reason)
+            _to_draft(db, row, now, notes, "send_failed", "发送失败（%s），没有自动重发" % reason, cfg)
             if auth and store.get_meta(db, "lark_unavailable_since") is None:
                 store.set_meta(db, "lark_unavailable_since", now)  # 授权失效按飞书不可用处理，loop 停止派发
         if row["draft_id"]:
@@ -125,13 +125,13 @@ def _release(db, row, now, status_set):
     db.execute("UPDATE outbox_links SET live = 0 WHERE outbox_id = ?", (row["id"],))
     db.execute("UPDATE messages SET %s, updated_at = ? WHERE id IN (%s)" % (status_set, _q(len(ids))), [now] + ids)
 
-def _to_draft(db, row, now, notes, code, note):
-    """放弃这条发送：放开来源消息、消息转 drafted、正文存草稿、通知机主。"""
+def _to_draft(db, row, now, notes, code, note, cfg):
+    """放弃这条发送：放开来源消息、消息转 drafted、正文存草稿、通知机主（怎么放行看有没有机器人或口令群）。"""
     _release(db, row, now, "status = 'drafted'")
     did = db.execute("INSERT INTO drafts(chat_id, source_msg_id, covers, text, text_hash, reason_code, note,"
                      " created_at) VALUES(?,?,?,?,?,?,?,?)", (row["chat_id"], row["source_msg_id"], row["covers"],
                                                              row["text"], row["text_hash"], code, note, now)).lastrowid
-    notes.append((code, "%s:%d" % (code, row["id"]), "草稿 %d：%s。看过后回「发 %d」或「不发 %d」" % (did, note, did, did), False))
+    notes.append((code, "%s:%d" % (code, row["id"]), "草稿 %d：%s。看过后%s" % (did, note, notify.approve_hint(cfg, did)), False))
 
 def _relock(db, chat_id, now):
     """一个会话的锁跟着它还没定论的发送走：定论一条后，若还有别的未定论记录，就换成那一条。"""
@@ -187,7 +187,7 @@ def _reconcile_one(db, cfg, lark, clock, row):
             db.execute("UPDATE outbox SET state = 'not_found', full_reads = full_reads + 1, "
                        "last_full_read_at = ?, updated_at = ? WHERE id = ?", (now, now, oid))
             _relock(db, chat, now)
-            _to_draft(db, row, now, notes, "not_found", NOT_FOUND_NOTE)
+            _to_draft(db, row, now, notes, "not_found", NOT_FOUND_NOTE, cfg)
         return _done(cfg, now, oid, "not_found", "two_full_reads")
     with store.tx(db):
         db.execute("UPDATE outbox SET full_reads = full_reads + 1, last_full_read_at = ?, updated_at = ?, "

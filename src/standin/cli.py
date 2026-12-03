@@ -7,12 +7,12 @@
 
 import argparse, contextlib, datetime, glob, json, os, shlex, shutil, sys
 
-from . import __version__, clock as clockmod, config, doctor, loop, outbox, owner, scan, service, store, worker
-from .lark import Lark, identity, paginate, user_identity
+from . import __version__, clock as clockmod, config, doctor, loop, outbox, owner, scan, service, store, update, worker
+from .lark import READ_SCOPES, SEARCH_SCOPE, SEND_SCOPES, Lark, identity, missing_scopes, paginate, scopes_for, user_identity
 
 DRAFT_STATES = {"open": "待定", "sent": "已发", "failed": "发送失败", "dropped": "已丢弃", "expired": "已过期"}
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SCOPES = " ".join(doctor.SCOPES)
+NO_BOT = "免机器人选项（bot = off）"
 
 class Refused(Exception):
     """被拒：打印原因和修法，退出码 1。"""
@@ -46,20 +46,22 @@ def _parser():
     p.add_argument("--version", action="store_true")
     sub = p.add_subparsers(dest="cmd")
     i = sub.add_parser("init", help="生成配置")
-    for k in ("name", "runtime", "command", "lark-cmd", "profile", "state-dir", "bot-chat", "send-hours",
+    for k in ("name", "runtime", "command", "lark-cmd", "profile", "state-dir", "bot-chat", "control-chat", "send-hours",
               "quiet-hours", "timezone", "language"):
         i.add_argument("--" + k)
     i.add_argument("--yes", action="store_true", help="不问，缺的用默认值")
+    i.add_argument("--no-bot", action="store_true", help="免机器人选项：不开机器人、不发版本，只用你本人的身份（全自动要配口令群）")
     for name, hlp, flags in (("doctor", "自检", ("--deep", "--json", "--send-test")), ("chats", "列最近 50 个私聊（--all 最多 500 个）", ("--all",)),
                              ("tick", "跑一轮", ("--verbose",)),
                              ("run", "前台循环：每 tick_interval_s 跑一轮，Ctrl-C 退出（给没有定时服务的环境用）", ("--verbose",)),
-                             ("status", "状态", ()),
+                             ("status", "状态", ()), ("update", "现在就查新版本并升级（--check 只查不动）", ("--check",)),
+                             ("selfcheck", "升级后的自检：导入模块、读配置、只读核对库版本，输出一行 JSON", ()),
                              ("drafts", "看草稿", ("--all",)), ("stop", "停机", ()), ("start", "恢复", ())):
         sp = sub.add_parser(name, help=hlp)
         for f in flags:
             sp.add_argument(f, action="store_true")
     for name, arg, hlp in (("allow", "who", "加进白名单"), ("deny", "who", "移出白名单"), ("approve", "n", "批准草稿"),
-                           ("drop", "n", "丢弃草稿")):
+                           ("drop", "n", "丢弃草稿"), ("control", "chat", "设置口令群（群名或 chat_id；off 取消），免机器人选项用")):
         sub.add_parser(name, help=hlp).add_argument(arg, type=int if arg == "n" else str)
     lg = sub.add_parser("log", help="看日志")
     lg.add_argument("--chat")
@@ -91,32 +93,44 @@ def _ask(a, key, question, default="", required=False):
     return input(question + ("（回车用 %s）" % default if default else "（必填）" if required else "（回车跳过）") + "：").strip() or default
 
 def cmd_init(a, path, clock):
+    off = a.no_bot or not a.yes and sys.stdin.isatty() and input(
+        "接机器人吗？不接（免机器人选项）就不用开机器人、发版本；全自动和远程喊停改用一个只有你自己的群 [Y/n]：").strip().lower() in ("n", "no", "否")
     lark_cmd = _ask(a, "lark-cmd", "飞书命令行", "lark-cli")
-    profile = _ask(a, "profile", "lark-cli 的 profile 名", "standin")
+    profile = _ask(a, "profile", "lark-cli 的 profile 名（%s）" % ("回车用命令行当前默认的" if off else  # 免机器人：用已登录的那个
+                   "--profile \"\" 表示用命令行当前默认的"), "" if off else "standin")
     lk = Lark(shlex.split(lark_cmd), profile, 30)
     ver = lk.version()
     if ver is None and lk.version_error == "timeout":
         raise Refused("飞书命令行「%s」%d 秒没有返回（不是找不到）。\n修法：%s" % (lark_cmd, lk.timeout_s, doctor.SLOW_FIX.split("；")[0]))
     if ver is None:
         raise Refused("找不到飞书命令行「%s」。\n修法：npm i -g @larksuite/cli，或用 --lark-cmd 写全路径" % lark_cmd)
-    login = "%s --profile %s auth login --scope \"%s\"" % (lark_cmd, profile, SCOPES)
+    login = lk.login(READ_SCOPES + (SEARCH_SCOPE,) * (not off))  # 演练只要读；要真发时 doctor 会说缺哪几项
     r = lk.whoami("user")
     open_id = user_identity(r.envelope) if r.ok else None
     if not open_id:
         why = "%d 秒没有返回" % lk.timeout_s if r.reason == "timeout" else r.reason or "输出里没有 openId"
         raise Refused("读不到你的飞书身份（%s）。\n修法：先以本人身份登录：%s" % (why, login))
-    bot, how = (a.bot_chat, "用 --bot-chat 指定") if a.bot_chat else _pick_bot(lk)
+    bot, how = ("", NO_BOT) if off else (a.bot_chat, "用 --bot-chat 指定") if a.bot_chat else _pick_bot(lk)
+    ctl = _ask(a, "control-chat", "口令群（只有你自己的群）的名字或 chat_id，没有就回车") if off else ""
+    allow = config.load(path).reply.allow if os.path.exists(path) else ()
+    ctl = ctl and _control(lk, ctl, open_id, allow)
     name = _ask(a, "name", "怎么称呼你（用在身份声明里，例如 小周）", required=True)
     if not name:
         raise Refused("需要一个称呼。修法：加 --name 小周，或在终端里交互运行 ./standin init")
     vals = {("owner", "name"): name, ("owner", "open_id"): open_id, ("owner", "bot_chat_id"): bot,
             ("standin", "lark_cmd"): lark_cmd, ("standin", "lark_profile"): profile,
-            ("agent", "runtime"): _ask(a, "runtime", "代理运行时 claude / codex / command", "claude"),
+            ("owner", "bot"): "off" if off else "on", ("owner", "control_chat_id"): ctl,
+            ("agent", "runtime"): _ask(a, "runtime", "AI 服务怎么接：command（任意命令）/ claude / codex", next(
+                (r for r in ("claude", "codex") if shutil.which(r)), "command")),
             ("reply", "send_hours"): _ask(a, "send-hours", "只在这个时段代回，例如 08:00-22:00"),
             ("owner_aware", "quiet_hours"): _ask(a, "quiet-hours", "安静时段（通知攒成摘要），例如 23:30-07:30")}
     if vals[("agent", "runtime")] == "command":
-        vals[("agent", "command")] = _ask(a, "command", "要执行的命令")
+        vals[("agent", "command")] = _ask(a, "command", "要执行的命令（从标准输入读提示词，往标准输出写一个 JSON）")
+        if not vals[("agent", "command")]:
+            raise Refused("runtime = command 要写命令。修法：加 --command \"python3 /绝对路径/examples/agent_http.py\" 之类，"
+                          "或装好 claude、codex 之一后用 --runtime 指定")
     vals.update({("standin", k): getattr(a, k) for k in ("state_dir", "timezone", "language") if getattr(a, k)})
+    vals.update({("reply", "groups"): "ignore"} if off else {})
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(os.path.abspath(path)), mode=0o700, exist_ok=True)
         shutil.copyfile(os.path.join(ROOT, "examples", "standin.ini"), path)
@@ -124,11 +138,67 @@ def cmd_init(a, path, clock):
     for (sec, key), v in vals.items():
         config.update_key(path, sec, key, v)
     cfg = config.load(path)
-    store.open_db(cfg.state_dir, clock, create=True).close()
-    print("已写入 %s（权限 600）。飞书命令行 %s，身份 %s，机器人私聊 %s（%s）。" % (
-        path, ".".join(map(str, ver)), open_id, bot, how))
-    print("下一步：./standin doctor → ./standin chats → ./standin allow 名字 → ./standin tick --verbose")
+    with contextlib.closing(store.open_db(cfg.state_dir, clock, create=True)) as db:
+        _control_fresh(db, ctl, clock.now())
+    print("已写入 %s（权限 600）。飞书命令行 %s，身份 %s，%s。" % (
+        path, ".".join(map(str, ver)), open_id, "机器人私聊 %s（%s）" % (bot, how) if bot else NO_BOT + (
+            "，口令群 %s（核对通过）" % ctl if ctl else "：通知走本机，停、开、批准用命令行；要全自动先配口令群")))
+    print("下一步：./standin doctor → ./standin chats → ./standin allow 名字 → ./standin tick --verbose" + (
+        " → ./standin drafts" if off else ""))
     return 0
+
+def _control(lk, who, open_id, allow):
+    """口令群：名字或 chat_id。按名字在最近的群里找，重名就要 chat_id；找到后做独群核对，不过就拒。"""
+    if not who.startswith("oc_"):
+        got, complete, err = paginate(lambda tok: lk.list_p2p_chats(100, tok, "group"), "chats", 5)
+        hits = [c["chat_id"] for c in got if c.get("name") == who and c.get("chat_id")]
+        if len(hits) != 1:
+            raise Refused("口令群「%s」%s。\n修法：改用 chat_id（./standin control oc_…）" % (who, "重名 %d 个：%s" % (
+                len(hits), "、".join(hits)) if hits else "没找到（%s）" % (err.reason if err else "最近的群里没有这个名字")))
+        who = hits[0]
+    state, why = owner.check_control(lk, who, open_id, allow)
+    if state != "ok":
+        raise Refused("口令群 %s 核对没过：%s。\n修法：%s" % (who, why, loop.NO_BOT_LIVE))
+    return who
+
+def _control_fresh(db, chat, now):
+    """新设了口令群：清掉停用记录，记一次刚做过的核对。"""
+    db.execute("DELETE FROM meta WHERE k IN ('ctl_off', 'ctl_off_why', 'ctl_ok', 'ctl_ok_at')")
+    for k, v in (("ctl_ok", chat), ("ctl_ok_at", now)) if chat else ():
+        store.set_meta(db, k, v)
+
+def cmd_control(a, cfg, clock):
+    if cfg.owner.bot:
+        raise Refused("bot = on：口令走机器人私聊，用不上口令群。想用免机器人选项，先把 [owner] bot 改成 off")
+    chat = "" if a.chat == "off" else _control(Lark.from_config(cfg), a.chat, cfg.owner.open_id, cfg.reply.allow)
+    config.update_key(cfg.path, "owner", "control_chat_id", chat)
+    with _db(cfg, clock) as db:
+        _control_fresh(db, chat, clock.now())
+    print("口令群：%s" % ("%s（核对通过）。在群里发「停」「开」「发 N」都认，通知也发到这里" % chat if chat else
+                         "已取消：通知走本机，停、开、批准用命令行；live 会在下一轮降回 notify"))
+    return 0
+
+def cmd_update(a, cfg, clock):
+    try:
+        with store.tick_lock(cfg.state_dir), _db(cfg, clock) as db:  # 和 tick 错开：绝不在一轮中间换代码
+            res = update.run(update.ROOT, db, cfg, clock, check=a.check)
+            print(update.describe(res) + "。在跑的 ./standin run 会在下一轮开始前换成新代码" * (res["result"] == "updated"))
+    except store.Busy:
+        raise Refused("有一轮 tick 正在跑，等它跑完再试")
+    return 0
+
+def cmd_selfcheck(a, cfg, clock):
+    """升级后用新代码跑：导入全部模块、读配置（main 里已读）、只读打开库核对库版本。不联网、不调飞书。"""
+    import importlib, pathlib, pkgutil, sqlite3
+    for m in pkgutil.iter_modules([os.path.dirname(os.path.abspath(__file__))]):
+        importlib.import_module("standin." + m.name)
+    v = None
+    if os.path.exists(cfg.db_path):
+        with contextlib.closing(sqlite3.connect(pathlib.Path(cfg.db_path).as_uri() + "?mode=ro", uri=True)) as c:
+            v = c.execute("PRAGMA user_version").fetchone()[0]
+    ok = v is None or v <= len(store.MIGRATIONS)  # 库比代码新（降级了）就不算过
+    print(json.dumps({"ok": ok, "version": __version__, "db_version": v}))
+    return 0 if ok else 1
 
 def _pick_bot(lk):
     """在机器人私聊里认出自己应用的那个，返回 (chat_id, 怎么认出来的)。审批、日历这类系统机器人的私聊也是 bot 类型。
@@ -214,16 +284,39 @@ def cmd_status(a, cfg, clock):
         print("待处理 %d 条；草稿 %d 份；通知排队 %d 条%s" % (n.get("new", 0) + n.get("running", 0),
               db.execute("SELECT count(*) FROM drafts WHERE state = 'open'").fetchone()[0],
               db.execute("SELECT count(*) FROM notices WHERE state IN ('queued', 'digest')").fetchone()[0],
-              "（演练模式不发通知；切到 notify 后合并成一条发给你）" if store.current_mode(db, cfg) == "dry-run" else ""))
+              ("（演练模式不发通知；切到 notify 后合并成一条发给你）" if cfg.owner.bot else "（演练模式下通知只走本机）")
+              if store.current_mode(db, cfg) == "dry-run" else ""))
+        if not cfg.owner.bot:
+            _control_status(db, cfg, now)
+            _local_notices(db, cfg)
+        if note := json.loads(store.get_meta(db, "update_note") or "null"):
+            print("自动升级：%s（%s）%s" % (update.describe(note), _when(cfg, note["at"]), "" if cfg.update.auto else "；auto = off"))
         if store.get_meta(db, "lark_unavailable_since"):
-            print("⚠ 飞书用户身份不可用，已停止派发。修法：%s --profile %s auth login" % (
-                " ".join(cfg.standin.lark_cmd), cfg.standin.lark_profile))
+            print("⚠ 飞书用户身份不可用，已停止派发。修法：%s auth login" % Lark.from_config(cfg).prefix())
         until = float(store.get_meta(db, "runtime_unavailable_until", 0) or 0)
         if until > now:
             print("⚠ 代理运行时不可用（%s），%s 后再试" % (store.get_meta(db, "runtime_unavailable_reason"), _when(cfg, until)))
     a = doctor._auth(cfg, Lark.from_config(cfg), clock)[0]
     print("令牌：%s %s" % (doctor.MARKS[a.status], a.detail))
     return 0
+
+def _control_status(db, cfg, now):
+    c, off = cfg.owner.control_chat_id, store.get_meta(db, "ctl_off")
+    print("口令群：%s" % ("没有配（通知走本机，停、开、批准用命令行；不能切到 live）" if not c else
+                         "%s 已停用：%s。修法：新建一个只有你自己的群，./standin control 群名" % (c, store.get_meta(db, "ctl_off_why"))
+                         if off == c else "%s，%s" % (c, "核对在有效期内" if owner.control_ok(db, cfg, None, now) else "下一轮读口令前重新核对")))
+
+def _local_notices(db, cfg):
+    """免机器人选项：走本机的通知都记在 notices.txt。列出上次 status 之后新记的，然后记成已看。"""
+    lines = []
+    with contextlib.suppress(OSError), open(cfg.notices_path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    last = store.get_meta(db, "local_seen_line")
+    new = lines[max((i + 1 for i, ln in enumerate(lines) if ln == last), default=0):]
+    print("本机通知：%d 条没看%s（都记在 %s）" % (len(new), "：" * bool(new), cfg.notices_path))
+    print("".join("  · %s\n" % ln[:200] for ln in new[-20:]), end="")
+    if lines:
+        store.set_meta(db, "local_seen_line", lines[-1])
 
 def cmd_log(a, cfg, clock):
     files = sorted(glob.glob(os.path.join(cfg.logs_dir, "*.jsonl")))
@@ -264,6 +357,12 @@ def cmd_drafts(a, cfg, clock):
 
 def cmd_approve(a, cfg, clock):
     with _db(cfg, clock) as db:
+        if a.cmd == "approve" and store.current_mode(db, cfg) != "dry-run":  # 缺发送权限时现在就说，不等下一轮
+            lk = Lark.from_config(cfg)
+            miss = missing_scopes(lk.auth_check(SEND_SCOPES))
+            if miss:
+                raise Refused("没有批准：缺发送权限 %s，批准了也发不出。\n修法：请管理员按 docs/ADMIN.zh.md 开通后重新登录：%s"
+                              % (" ".join(miss), lk.login(scopes_for(cfg, True))))
         try:
             print(owner.apply_command(db, cfg, clock, "drop", a.n) if a.cmd == "drop" else outbox.create_approval(
                 db, cfg, clock, a.n, "cli") and "草稿 %d 已批准。下一轮 tick 发送（发送前闸门的其余检查照做）。" % a.n)
@@ -279,8 +378,11 @@ def cmd_mode(a, cfg, clock):
         if why:
             raise Refused("没有切到 live：\n" + "\n".join("  - " + w for w in why))
         store.record_mode(db, a.mode, clock.now(), "cli")
-    print("已切到 %s。%s" % (a.mode, {"dry-run": "什么都不发。", "notify": "只用机器人私信你，不自动代回；你批准的草稿会以你的身份发出。",
-                                    "live": "白名单私聊会真的代回。出事时：机器人私聊里发「停」，或 ./standin stop。"}[a.mode]))
+    where = "机器人私聊" if cfg.owner.bot else "口令群"
+    print("已切到 %s。%s" % (a.mode, {"dry-run": "什么都不发。", "notify": "只用机器人私信你，不自动代回；你批准的草稿会以你的身份发出。"
+                                    if cfg.owner.bot else "不自动代回；草稿和有人找你发到口令群（没有口令群时走本机通知，./standin status 看），"
+                                    "你批准的草稿会以你的身份发出。",
+                                    "live": "白名单私聊会真的代回。出事时：%s里发「停」，或 ./standin stop。" % where}[a.mode]))
     return 0
 
 def _live_blockers(cfg, db, clock):
@@ -290,9 +392,19 @@ def _live_blockers(cfg, db, clock):
     at = float(store.get_meta(db, "doctor_last_at", 0) or 0)
     if clock.now() - at > 86400 or store.get_meta(db, "doctor_last_status") == doctor.FAIL:
         why.append("最近 24 小时没有通过的自检（没跑过，或结果里有 ✘）。修法：./standin doctor，修好 ✘ 的项")
-    r = Lark.from_config(cfg).auth_status(verify=True)
+    lk = Lark.from_config(cfg)
+    r = lk.auth_status(verify=True)
     if not (r.ok and doctor.token_state(r.envelope, clock.now())[1]):
         why.append("看不到可用的 refresh token，令牌过期后会停摆。修法：开发者后台打开「刷新 user_access_token」后重新 auth login")
+    if not cfg.owner.bot:  # 切换前现核一次口令群
+        db.execute("DELETE FROM meta WHERE k IN ('ctl_ok', 'ctl_ok_at')")
+        if not owner.control_ok(db, cfg, lk, clock.now()):
+            why.append("免机器人选项下没有核对通过的口令群（%s）。修法：%s" % (
+                store.get_meta(db, "ctl_off_why") or ("没有配" if not cfg.owner.control_chat_id else "读不到群信息"), loop.NO_BOT_LIVE))
+    miss = missing_scopes(lk.auth_check(scopes_for(cfg, True)))
+    if miss != []:
+        why.append("看不懂 auth check 的输出，确认不了有没有发送权限。修法：先 ./standin doctor" if miss is None else
+                   "缺权限 %s。修法：请管理员按 docs/ADMIN.zh.md 开通后重新登录：%s" % (" ".join(miss), lk.login(scopes_for(cfg, True))))
     return why
 
 def cmd_stop(a, cfg, clock):
