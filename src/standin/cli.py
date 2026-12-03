@@ -18,6 +18,10 @@ class Refused(Exception):
     """被拒：打印原因和修法，退出码 1。"""
 
 def main(argv=None):
+    if sys.platform.startswith("win"):
+        for s in (sys.stdout, sys.stderr):
+            if hasattr(s, "reconfigure") and (s.encoding or "").lower().replace("_", "-") != "utf-8":
+                s.reconfigure(encoding="utf-8", errors="replace")
     p = _parser()
     a = p.parse_args(argv)
     if a.version or not a.cmd:
@@ -31,6 +35,9 @@ def main(argv=None):
         print("".join("⚠ %s\n" % w for w in cfg.warnings), end="", file=sys.stderr)  # 不混进要解析的 stdout
         return globals()["cmd_" + a.cmd.replace("-", "_")](a, cfg, clock)
     except config.ConfigError as e:
+        if a.cmd == "doctor" and sys.platform.startswith("win"):
+            return doctor.render([doctor._platform(None, None, clock), doctor.Check("配置", doctor.FAIL, str(e))],
+                                 as_json=a.json)
         print("配置有问题：%s" % e)
         return 2
     except store.StoreError as e:

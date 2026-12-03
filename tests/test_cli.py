@@ -42,7 +42,8 @@ class Init(CliCase):
         # 自己应用的机器人私聊不在列表里（还没给它发过话），只有一个对不上的旧机器人：不猜，列出候选并要求指定
         self.world.edit(lambda w: w["chats"].pop(BOT_CHAT))
         self.world.add_system_bot("oc_fake_bot2", "旧助手", "ou_fake_old_bot")
-        args = ("init", "--yes", "--name", "小周", "--lark-cmd", shlex.quote(FAKE_LARK), "--state-dir", self.state_dir)
+        args = ("init", "--yes", "--name", "小周", "--lark-cmd", shlex.quote(FAKE_LARK),
+                "--runtime", "command", "--command", FAKE_AGENT, "--state-dir", self.state_dir)
         rc, out = self.cli(*args)
         self.assertEqual(rc, 1)
         self.assertIn("--bot-chat", out)
@@ -57,7 +58,7 @@ class Init(CliCase):
         for i, name in enumerate(("审批", "日历助手", "会议助手", "代回助手 旧版")):
             self.world.add_system_bot("oc_fake_sys%d" % i, name, "ou_fake_sys%d" % i)
         return self.cli("init", "--yes", "--name", "小周", "--lark-cmd", shlex.quote(FAKE_LARK),
-                        "--state-dir", self.state_dir)
+                        "--runtime", "command", "--command", FAKE_AGENT, "--state-dir", self.state_dir)
 
     def test_init_picks_own_bot_among_system_bots_by_open_id(self):
         rc, out = self._init_with_system_bots()

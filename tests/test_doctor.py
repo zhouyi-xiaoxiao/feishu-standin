@@ -3,11 +3,12 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import textwrap
 from unittest import mock
 
-from base import OWNER_ID, StandinTestCase
+from base import OWNER_ID, SRC, StandinTestCase
 from standin import lark as larkmod, doctor, store
 
 
@@ -49,7 +50,7 @@ class DoctorTest(StandinTestCase):
 
     def test_all_pass_exit_0_and_recorded(self):
         cfg = self.ready(agent__runtime="claude", agent__command=None)
-        with self.claude_ok():
+        with self.claude_ok(), mock.patch.object(doctor.sys, "platform", "darwin"):
             rc, res, by = self.run_doctor(cfg)
         bad = [c for c in res["checks"] if c["status"] != "ok"]
         self.assertEqual(bad, [])
@@ -247,6 +248,46 @@ class DoctorTest(StandinTestCase):
         self.assertIn("未验证", c.detail)
         with mock.patch.object(doctor.sys, "platform", "darwin"):
             self.assertEqual(doctor._platform(cfg, None, None).status, "ok")
+
+    def test_native_windows_doctor_without_fcntl(self):
+        # 没有 fcntl 时仍可导入 cli/doctor/store，--help 和 doctor 正常给出「原生 Windows 不支持」，只在拿锁时报错
+        cfg = self.ready()
+        with mock.patch.object(doctor.sys, "platform", "win32"), mock.patch.object(store, "fcntl", None):
+            rc, res, by = self.run_doctor(cfg)
+        self.assertEqual((rc, res["status"]), (2, "fail"))
+        self.assertEqual(self.status(by, "平台"), "fail")
+        self.assertIn("原生 Windows 不支持", by["平台"][0]["detail"])
+        self.assertEqual(self.status(by, "单实例锁"), "fail")
+        self.assertNotIn("state", by)
+        missing = os.path.join(self.tmp, "missing.ini")
+        code = textwrap.dedent("""
+            import contextlib, io, json, sys
+            sys.modules["fcntl"] = None
+            sys.path.insert(0, %r)
+            from standin import cli, store
+            sys.platform = "win32"
+            assert store.fcntl is None
+            try:
+                with store.tick_lock(%r):
+                    raise AssertionError("expected RuntimeError")
+            except RuntimeError as e:
+                assert "原生 Windows 不支持" in str(e), e
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    cli.main(["--help"])
+                except SystemExit as e:
+                    assert e.code == 0, e.code
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = cli.main(["--config", %r, "doctor", "--json"])
+            print(json.dumps({"rc": rc, "body": json.loads(out.getvalue())}, ensure_ascii=False))
+        """ % (SRC, self.state_dir, missing))
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        got = json.loads(p.stdout)
+        self.assertEqual((got["rc"], got["body"]["status"]), (2, "fail"))
+        plat = [c for c in got["body"]["checks"] if c["name"] == "平台"][0]
+        self.assertEqual((plat["status"], plat["detail"]), ("fail", "原生 Windows 不支持"))
 
     def test_send_test_only_after_confirm(self):
         cfg = self.ready()

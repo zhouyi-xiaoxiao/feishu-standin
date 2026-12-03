@@ -4,7 +4,11 @@
 不管：任何业务判断（闸门、对账、扫描各自在自己的模块里）。库坏了或不见了一律抛 StoreError，调用方走本机兜底通知；绝不新建空库：空库会丢掉「已发」记录，下一轮就会重发。
 """
 
-import contextlib, datetime, errno, fcntl, functools, hashlib, json, os, re, sqlite3
+import contextlib, datetime, errno, functools, hashlib, json, os, re, sqlite3
+try:
+    import fcntl
+except ImportError:  # 原生 Windows 没有 fcntl；延迟到拿锁时报错，让 --help 和 doctor 能正常输出
+    fcntl = None
 
 QUICK_CHECK_EVERY_S, MARKER = 6 * 3600, "standin.id"  # 标记文件建库时写下，库不见了才能识别出来而不是悄悄重建
 
@@ -139,6 +143,8 @@ def current_mode(db, cfg):
 @contextlib.contextmanager
 def tick_lock(state_dir):
     """整轮持有的单实例锁。拿不到抛 Busy。锁文件里写 pid 只为排障时看，判断不靠它。"""
+    if fcntl is None:
+        raise RuntimeError("原生 Windows 不支持单实例锁（需要 POSIX flock / WSL2）")
     ensure_state_dir(state_dir)
     fd = os.open(os.path.join(state_dir, "tick.lock"), os.O_RDWR | os.O_CREAT, 0o600)
     try:

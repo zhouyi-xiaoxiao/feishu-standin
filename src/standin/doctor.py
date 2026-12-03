@@ -30,6 +30,14 @@ def run_checks(cfg, lark, clock, deep=False):
         out += r if isinstance(r, list) else [r]
     return out
 
+def render(checks, as_json=False, out=None):
+    status = max((c.status for c in checks), key=(OK, WARN, FAIL).index, default=OK)
+    lines = ["%s %s：%s%s" % (MARKS[c.status], c.name, c.detail, c.fix and c.status != OK and "\n    修法：" + c.fix or "")
+             for c in checks] + ["", "结果：" + {OK: "全部通过", WARN: "有提醒（⚠）", FAIL: "有不通过的项（✘）"}[status]]
+    text = json.dumps({"status": status, "checks": [c._asdict() for c in checks]}, ensure_ascii=False, indent=1)
+    (out or sys.stdout).write((text if as_json else "\n".join(lines)) + "\n")
+    return {OK: 0, WARN: 1, FAIL: 2}[status]
+
 def main(cfg, lark, clock, deep=False, send_test=False, as_json=False, out=None, confirm=None):
     """打印结果并返回退出码：0 全过、1 有 ⚠、2 有 ✘。confirm 是 --send-test 的终端确认函数（测试可注入）。"""
     checks = run_checks(cfg, lark, clock, deep) + ([_send_test(cfg, lark, clock, confirm)] if send_test else [])
@@ -37,11 +45,7 @@ def main(cfg, lark, clock, deep=False, send_test=False, as_json=False, out=None,
     with contextlib.suppress(store.StoreError), contextlib.closing(store.open_db(cfg.state_dir, clock)) as db:
         store.set_meta(db, "doctor_last_at", clock.now())
         store.set_meta(db, "doctor_last_status", status)
-    lines = ["%s %s：%s%s" % (MARKS[c.status], c.name, c.detail, c.fix and c.status != OK and "\n    修法：" + c.fix or "")
-             for c in checks] + ["", "结果：" + {OK: "全部通过", WARN: "有提醒（⚠）", FAIL: "有不通过的项（✘）"}[status]]
-    text = json.dumps({"status": status, "checks": [c._asdict() for c in checks]}, ensure_ascii=False, indent=1)
-    (out or sys.stdout).write((text if as_json else "\n".join(lines)) + "\n")
-    return {OK: 0, WARN: 1, FAIL: 2}[status]
+    return render(checks, as_json=as_json, out=out)
 
 def _pick(good, name, ok_detail, bad_detail, fix, bad=FAIL):
     return Check(name, OK, ok_detail) if good else Check(name, bad, bad_detail, fix)
@@ -195,6 +199,8 @@ def _state(cfg, lark, clock):
             out = [Check("状态目录", OK, d), Check("单实例锁", OK, "拿得到")]
     except store.Busy:
         out = [Check("状态目录", OK, d), Check("单实例锁", WARN, "有一轮 tick 正在跑", "过一会儿再跑 doctor")]
+    except RuntimeError as e:
+        out = [Check("状态目录", OK, d), Check("单实例锁", FAIL, str(e), "在 macOS、Linux 或 WSL2 里运行")]
     try:
         db = store.open_db(d, clock, create=False)
         store.quick_check(db, clock, force=True)
