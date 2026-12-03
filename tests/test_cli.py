@@ -186,6 +186,41 @@ class Commands(TickCase, CliCase):
         rc, out = self.cli("status")
         self.assertRegex(out, r"每 300 秒读一次，下次在 \d\d-\d\d \d\d:\d\d:\d\d 之后")
 
+    def test_status_collapses_ignored_other_chat_cursors(self):
+        others = [self.world.add_p2p("ou_fake_oth%d" % i, "同事%d" % i) for i in range(4)]
+        self.tick()
+        before = self.db.execute("SELECT count(*) FROM cursors").fetchone()[0]
+        rc, out = self.cli("status")
+        self.assertEqual(rc, 0)
+        self.assertIn("chat:" + self.aming, out)
+        for cid in others:
+            self.assertIn("chat:" + cid, out)
+        self.assertNotIn("已收起", out)
+        self.write_config(reply__allow=self.aming, reply__others="ignore")
+        rc, out = self.cli("status")
+        self.assertEqual(rc, 0)
+        for keep in ("chat:" + self.aming, "p2p_list", "bot", "at_me"):
+            self.assertIn(keep, out)
+        for cid in others:
+            self.assertNotIn("chat:" + cid, out)
+        self.assertIn("来源 白名单外私聊：已收起 4 个（others = ignore，不读）", out)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM cursors").fetchone()[0], before)
+        self.write_config(reply__allow=self.aming, reply__others="notify")
+        rc, out = self.cli("status")
+        self.assertEqual(rc, 0)
+        for cid in others:
+            self.assertIn("chat:" + cid, out)
+        self.assertNotIn("已收起", out)
+
+    def test_status_omits_collapse_line_when_no_ignored_cursors(self):
+        self.world.add_p2p("ou_fake_oth0", "同事0")
+        cfg = self.write_config(reply__allow=self.aming, reply__others="ignore")
+        self.tick(cfg=cfg)
+        rc, out = self.cli("status")
+        self.assertEqual(rc, 0)
+        self.assertIn("chat:" + self.aming, out)
+        self.assertNotIn("已收起", out)
+
     def test_status_and_log(self):
         self.aming_says("在吗")
         self.tick()

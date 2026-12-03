@@ -277,9 +277,15 @@ def cmd_status(a, cfg, clock):
             print("锁住：%s（%s，自 %s）→ ./standin unlock %s --sent 或 --not-sent"
                   % (r["chat_id"], r["reason"], _when(cfg, r["since"]), r["chat_id"]))
         print(scan.others_line(db, cfg, now))
+        allow, hidden = set(cfg.reply.allow), 0
         for r in db.execute("SELECT * FROM cursors ORDER BY source"):
-            print("来源 %-28s 下次从 %s 读%s%s" % (r["source"], _when(cfg, r["from_ts"] or now), "，已放弃" * r["abandoned"],
-                                               "，连续失败 %d 次" % r["fail_count"] if r["fail_count"] else ""))
+            if cfg.reply.others == "ignore" and r["source"].startswith("chat:") and r["source"][5:] not in allow:
+                hidden += 1
+            else:
+                print("来源 %-28s 下次从 %s 读%s%s" % (r["source"], _when(cfg, r["from_ts"] or now), "，已放弃" * r["abandoned"],
+                                                   "，连续失败 %d 次" % r["fail_count"] if r["fail_count"] else ""))
+        if hidden:
+            print("来源 白名单外私聊：已收起 %d 个（others = ignore，不读）" % hidden)
         n = dict(db.execute("SELECT status, count(*) FROM messages GROUP BY status").fetchall())
         print("待处理 %d 条；草稿 %d 份；通知排队 %d 条%s" % (n.get("new", 0) + n.get("running", 0),
               db.execute("SELECT count(*) FROM drafts WHERE state = 'open'").fetchone()[0],
