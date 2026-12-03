@@ -1,0 +1,251 @@
+# 能力和对应的测试
+
+README 和 docs 里每一句「它能做什么」都在这里对上测试。测试名写成 `模块.类.方法`，单独跑一项：
+
+```bash
+python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
+```
+
+全部跑：`python3 -m unittest discover tests`。测试不需要真账号：飞书命令行用 `tests/fake_lark/` 的假命令行（不认识的子命令或参数一律非 0 退出，每次调用记进 calls.jsonl，支持故障注入），代理用 `tests/fake_agent/agent`。
+
+没有测试覆盖的能力写在 [docs/LIMITATIONS.md](docs/LIMITATIONS.md)。
+
+## 在真实租户里验证过什么（2026-12-03）
+
+自动测试用的都是假的飞书命令行。发布前另外在一个真实的飞书企业租户里手工演练过：macOS，飞书命令行 1.0.100，Claude Code 2.1.334，演练模式。飞书命令行外面套了一层只放行读操作的壳，全程没有一次写操作被它拦下，也就是演练模式下程序没有尝试真发。
+
+验证过的：
+
+- `init`：读到本人身份；在二十来个机器人私聊（审批、日历这类系统机器人也算）里按 openId 认出自己应用的那个。
+- `doctor` 各项通过；`doctor --deep` 真跑了一次 Claude Code 工人：提示词送达、输出能解析、要求执行 shell 的探针被拒。
+- `chats`、`allow`（把机器人私聊加进白名单会被拒）。
+- `tick` 演练：扫描白名单会话，本人回过的让路，寒暄跳过；白名单外私聊和群里 @我 按间隔读。读它们的那一轮约 40 秒、50 次命令行调用，其余每轮约 10 秒、6 到 7 次。
+- Claude Code 工人默认不读用户级设置和全局说明文件（带不带 `--setting-sources ""` 各跑一次，对比工人上下文的大小）。
+
+没有在真实租户里验证、只有自动测试的：
+
+- 真发：live 模式的代回、notify 模式下批准草稿后的发送、发送后的读回和对账、锁会话。
+- 给本人的机器人私信（只做了 dry-run 演练）、机器人私聊里的口令。
+- 定时服务的安装和常驻运行。
+- Codex 运行时：演练机的 Codex 靠用户配置里的自定义服务商登录，standin 传的 `--ignore-user-config` 会跳过它，`doctor --deep` 的冒烟超时，没跑通。
+- Linux、国际版 Lark。
+
+演练暴露过的问题都改了并补了测试，例如：`whoami` 和 `auth status` 的输出没有 `ok` 字段、键名是驼峰；`auth status` 不带 `--verify` 时不给机器人的 openId；一个账号里有十几个机器人私聊；每轮都读白名单外私聊太慢。假命令行的输出结构现在和 1.0.100 的真实输出逐键对齐（`tests/test_fake_shapes.py`）。
+
+## 发送只有一个出口，工人没有副作用
+
+| 能力 | 测试 |
+|---|---|
+| Claude Code 工人不给任何工具；配了知识目录只给 Read、Grep、Glob；不加载 MCP | `test_runtimes.BuildTest.test_claude_no_tools_without_knowledge_dir`、`test_runtimes.BuildTest.test_claude_read_only_tools_with_knowledge_dir_and_model`、`test_runtimes.BuildTest.test_only_verified_flags_and_none_dangerous` |
+| Codex 工人用 read-only 沙箱 | `test_runtimes.BuildTest.test_codex_read_only_sandbox` |
+| Claude Code 工人默认带 `--setting-sources ""`，不读用户级设置和全局说明文件；`extra_args` 里不能用它改回去；`user_settings = on` 时 doctor 给 ⚠ | `test_runtimes.BuildTest.test_claude_skips_user_settings_by_default`、`test_runtimes.BuildTest.test_extra_args_cannot_bring_user_settings_back`、`test_doctor.DoctorTest.test_claude_command_line_shows_setting_sources_and_warns_when_on` |
+| 提示词走 stdin，不进命令行参数 | `test_runtimes.BuildTest.test_prompt_never_in_argv`、`test_worker.RunTest.test_ok_prompt_on_stdin_fresh_workdir_and_env_whitelist` |
+| 工作目录是知识目录或每批新建的空目录；环境变量按白名单透传 | `test_worker.RunTest.test_ok_prompt_on_stdin_fresh_workdir_and_env_whitelist`、`test_worker.RunTest.test_knowledge_dir_is_workdir`、`test_runtimes.BuildTest.test_env_whitelist` |
+| 任意命令运行时拿到 `STANDIN_DRY_RUN` | `test_runtimes.BuildTest.test_command_runtime_and_dry_run_flag`、`test_worker.RunTest.test_live_mode_tells_command_runtime` |
+| 配置里有放开权限的参数就拒绝启动；`extra_args` 不能再给改工具、权限、沙箱、MCP、可写目录的参数 | `test_config.RefuseToStartTest.test_dangerous_agent_flags`、`test_config.RefuseToStartTest.test_extra_args_cannot_override_permissions`、`test_config.RefuseToStartTest.test_safe_flags_pass` |
+| claude、codex 运行时的 `extra_args` 要以 `-` 开头的参数开始：开头的裸词不会落进 `--tools` 的值里 | `test_config.RefuseToStartTest.test_extra_args_must_start_with_a_flag`、`test_redteam.ClaudeExtraArgs.test_bare_word_cannot_land_in_tools_list`、`test_redteam.ClaudeExtraArgs.test_setting_sources_cannot_be_reopened_via_extra_args` |
+| 知识目录是根目录、家目录或包含状态目录时拒绝启动 | `test_config.RefuseToStartTest.test_knowledge_dir_too_wide`、`test_config.RefuseToStartTest.test_knowledge_dir_containing_state_dir` |
+| 工人只能交回 reply、skip、escalate；引用本批外的消息、覆盖不全、乱码都算本批失败 | `test_worker.ValidateTest.test_errors`、`test_worker.ParseTest.test_garbage`、`test_worker.RunTest.test_bad_outputs` |
+| 工人把会话写成别人：拒成 `wrong_chat`，不发 | `test_e2e.Live.test_wrong_chat_refused`、`test_gate.GateBasics.test_wrong_chat`、`test_worker.RunTest.test_wrong_chat_and_secret_pass_through_to_gate` |
+| 工人伪造输出（`to` 或 `covers` 指向别的会话、声称别的会话、同一条消息两个动作）一条都不发；多写的收件人字段不认 | `test_redteam.ForgedWorkerOutput.test_to_points_to_other_chat`、`test_redteam.ForgedWorkerOutput.test_covers_points_to_other_chat`、`test_redteam.ForgedWorkerOutput.test_claims_other_chat`、`test_redteam.ForgedWorkerOutput.test_claims_other_chat_id`、`test_redteam.ForgedWorkerOutput.test_two_replies_same_message`、`test_redteam.ForgedWorkerOutput.test_extra_recipient_fields_ignored` |
+| 单实例锁：另一轮在跑时打印 BUSY、退出码 0 | `test_e2e.Guards.test_busy_when_another_tick_holds_lock`、`test_store.LockTest.test_second_holder_is_busy`、`test_store.LockTest.test_lock_held_across_processes`、`test_redteam.Races.test_nested_tick_is_busy` |
+| 每条飞书命令都带 `--profile`（放在命令词前面），能带 `--as` 的都带；正文走 stdin；幂等键不超过 50 字符 | `test_lark.ArgvTest.test_profile_as_and_stdin`、`test_lark.ArgvTest.test_every_im_call_has_as`、`test_lark.ArgvTest.test_auth_and_doctor_have_no_as`、`test_lark.ArgvTest.test_idem_key_limit`、`test_fake_lark.StrictnessTest.test_standin_contract_profile_and_as` |
+
+## 模式和批准
+
+| 能力 | 测试 |
+|---|---|
+| 演练模式一条都不发（含给机主的私信），草稿留在本地 | `test_e2e.DryRun.test_dry_run_sends_nothing_and_keeps_drafts`、`test_notify.NotifyTest.test_dry_run_sends_nothing` |
+| 演练模式拒绝 approve | `test_e2e.DryRun.test_dry_run_refuses_approve`、`test_gate.GateBasics.test_dry_run_refuses_even_when_approved`、`test_cli.Commands.test_drafts_approve_drop` |
+| 演练草稿带真实的拒绝码 | `test_gate.GateBasics.test_dry_run_draft_keeps_real_refusal_code` |
+| 配置文件里写 `mode = live` 不生效 | `test_cli.Commands.test_live_in_config_file_does_not_count`、`test_config.ParseTest.test_mode_live_in_file_is_warned`、`test_store.SchemaTest.test_current_mode` |
+| `mode live` 检查白名单非空、最近一次自检在 24 小时内且无 ✘、有 refresh token | `test_cli.Commands.test_mode_live_preconditions` |
+| notify 模式只用机器人私信机主 | `test_e2e.NotifyMode.test_only_bot_dm_to_owner`、`test_gate.GateBasics.test_notify_refuses_without_ticket` |
+| approve 只写票据，下一轮才发，只发一次 | `test_e2e.NotifyMode.test_approve_sends_next_tick_once`、`test_outbox.Approvals.test_ticket_only_no_send`、`test_owner.CommandTest.test_send_only_writes_ticket` |
+| 票据绑定正文哈希、24 小时过期；闸门其余检查照做；正文不变 | `test_gate.Approved.test_ticket_with_changed_text_refused`、`test_gate.Approved.test_ticket_still_goes_through_other_checks`、`test_gate.Approved.test_notify_mode_ticket_passes_and_text_unchanged`、`test_outbox.Approvals.test_expiry`、`test_outbox.Approvals.test_refusals` |
+| 命令行 approve 和 tick 同时跑，仍最多发 1 条 | `test_e2e.Guards.test_cli_approve_concurrent_with_tick_sends_at_most_once` |
+| drop 丢弃草稿后票据作废 | `test_cli.Commands.test_drafts_approve_drop`、`test_owner.CommandTest.test_drop_and_status`、`test_redteam.Tickets.test_dropped_after_approve_not_sent` |
+| 票据过期、草稿正文被改、切回演练、机主已经回了：都不发 | `test_redteam.Tickets.test_expired_ticket_not_used`、`test_redteam.Tickets.test_tampered_draft_text_not_sent`、`test_redteam.Tickets.test_ticket_not_used_after_switch_to_dry_run`、`test_redteam.Tickets.test_ticket_after_owner_replied_not_sent` |
+
+## 只回该回的
+
+| 能力 | 测试 |
+|---|---|
+| 白名单外私聊、群里 @我：只通知，不起工人，不发 | `test_e2e.Live.test_strangers_and_group_mentions_only_notify`、`test_scan.OutsideWhitelistTest.test_other_p2p_only_notifies`、`test_scan.OutsideWhitelistTest.test_group_at_me_only_notifies` |
+| `others = ignore`、`groups = ignore` 时不通知 | `test_scan.OutsideWhitelistTest.test_other_p2p_ignored_when_configured`、`test_scan.OutsideWhitelistTest.test_group_ignored_when_configured` |
+| 白名单外私聊和群里 @我 按 `others_interval_s` 读（默认 300 秒，0 为每轮），白名单会话每轮读；没读的几轮游标不动、消息不丢；`tick --verbose` 说这轮读没读，`status` 显示下次时间 | `test_scan.OutsideWhitelistTest.test_others_and_at_me_read_on_interval_not_every_round`、`test_scan.OutsideWhitelistTest.test_others_interval_zero_reads_every_round`、`test_e2e.Live.test_verbose_tick_says_whether_others_were_read`、`test_cli.Commands.test_status_shows_next_read_of_others` |
+| 白名单外私聊和 @我 第一次读至少往回看一个间隔：两次读之间新出现的联系人照样转告；私聊列表读失败时这一轮不算读过 | `test_redteam.OthersOnInterval.test_new_contact_between_reads_is_forwarded`、`test_redteam.OthersOnInterval.test_failed_chat_list_does_not_skip_a_whole_interval` |
+| 富文本（post）消息按文本处理：白名单会话里入库交给工人，白名单外转告带正文；群里 @我 的转告带群名；私聊里的 @ 按搜索结果的 `chat_type` 认，不说成「在群里」 | `test_scan.ClassifyTest.test_post_message_is_read_as_text`、`test_scan.OutsideWhitelistTest.test_post_outside_whitelist_forwarded_with_text`、`test_scan.OutsideWhitelistTest.test_at_me_in_p2p_outside_chat_table_is_not_called_group` |
+| 只回一对一私聊；会话类型未知也不发 | `test_gate.GateBasics.test_group_and_not_allowed`、`test_gate.GateBasics.test_unregistered_chat_fails_closed` |
+| 动作只能引用本批消息；已有发送记录的消息不再回 | `test_gate.GateBasics.test_unknown_message`、`test_gate.GateBasics.test_already_replied_and_locked` |
+| 等待期内本人回了：不起工人，消息记 yielded | `test_e2e.Live.test_owner_replied_during_wait`、`test_owner.YieldTest.test_yield_before_dispatch_when_owner_replied_during_wait` |
+| 工人运行期间本人回了：发送前现读拦下 | `test_e2e.Live.test_owner_replied_while_worker_runs`、`test_gate.OwnerReadBeforeSend.test_owner_replied_while_worker_ran`、`test_owner.YieldTest.test_send_time_check_sees_owner_reply_during_worker_run` |
+| 起工人前现读：你在本批之后说过话就让路，不起工人；助手代发的不算 | `test_e2e.Context.test_owner_spoke_after_scan_yields_without_worker`、`test_owner.RecentContextTest.test_owner_after_batch_yields_but_standin_does_not` |
+| 发送前读不全就不发，下一轮重来 | `test_gate.OwnerReadBeforeSend.test_read_failed_when_partial_or_error`、`test_owner.YieldTest.test_send_time_check_read_failure_is_none` |
+| 机主亲手打的字和助手刚发过的某条一样，照样算本人发言 | `test_redteam.OwnerAlreadyReplied.test_owner_typing_same_words_as_earlier_reply_still_counts` |
+| 助手代发的回复不算本人发言 | `test_owner.YieldTest.test_assistant_reply_does_not_cause_yield`、`test_owner.YieldTest.test_send_time_check_excludes_assistant_messages`、`test_scan.ClassifyTest.test_assistant_reply_is_not_owner_activity`、`test_gate.OwnerReadBeforeSend.test_own_sent_reply_not_counted_as_owner` |
+| 先后按消息的顺序号 `message_position` 比，同一分钟里的也分得清（派工前、发送前的让路和上下文排序）；没有顺序号时退回列表顺序，再不然同一分钟算在之后；顺序号重复的一页不用 | `test_owner.YieldTest.test_same_minute_uses_message_position`、`test_owner.YieldTest.test_spoke_after_uses_stored_position_when_batch_not_listed`、`test_owner.YieldTest.test_without_position_same_minute_still_yields`、`test_owner.RecentContextTest.test_order_by_message_position_within_a_minute`、`test_owner.RecentContextTest.test_duplicate_positions_mean_page_is_wrong`、`test_owner.YieldTest.test_same_minute_order_uses_list_position`、`test_gate.OwnerReadBeforeSend.test_owner_message_before_source_minute_ignored` |
+| 小词表消息直接跳过，不起工人；词表可换 | `test_e2e.Live.test_small_talk_skipped_without_worker`、`test_scan.ClassifyTest.test_small_talk_skipped_without_model`、`test_scan.ClassifyTest.test_small_talk_word_list_is_configurable`、`test_gate.SmallTalk.test_small_talk`、`test_gate.SmallTalk.test_custom_word_file` |
+| 发送时段外只出草稿（支持跨午夜） | `test_gate.GateBasics.test_outside_hours`、`test_gate.GateBasics.test_in_hours_crosses_midnight` |
+| 每会话每小时、全局每小时上限 | `test_gate.GateBasics.test_rate_limited_per_chat_and_total` |
+
+## 正文规则和身份声明
+
+| 能力 | 测试 |
+|---|---|
+| 带密钥、令牌、内网地址的正文转草稿 | `test_e2e.Live.test_secret_in_text_becomes_draft`、`test_gate.TextRules.test_secret` |
+| 中文聊天里常见的密钥写法（`access_token=`、`app_secret:`、全角冒号、「密码：」） | `test_redteam.TextLeaks.test_secret_shapes_common_in_chinese_chats` |
+| 零宽字符拆开的 ID、路径、密钥照样拦；控制字符和改变显示方向的字符退回重写 | `test_redteam.TextLeaks.test_zero_width_obfuscated_ids_paths_keys`、`test_redteam.TextLeaks.test_control_and_bidi_characters` |
+| 超长正文不发 | `test_redteam.TextLeaks.test_huge_body_not_sent` |
+| 拦飞书 ID 形态、本机路径、@所有人、带凭据的链接、Markdown 标题和表格、自定义正则 | `test_gate.TextRules.test_feishu_id_shapes`、`test_gate.TextRules.test_local_paths`、`test_gate.TextRules.test_at_all`、`test_gate.TextRules.test_credential_urls`、`test_gate.TextRules.test_markdown`、`test_gate.TextRules.test_deny_patterns` |
+| 空正文、超长正文退回重写 | `test_gate.TextRules.test_empty_and_too_long` |
+| 字面 `\n` 只在保守条件下还原 | `test_gate.TextRules.test_literal_newlines` |
+| 承诺兜底：像是替机主答应钱、时间、会议、权限的，转给机主 | `test_e2e.Live.test_commitment_goes_to_owner`、`test_gate.TextRules.test_commit_guard` |
+| 默认每条代回前由代码加身份声明，模型自己写了不重复加 | `test_e2e.Live.test_reply_once_with_disclosure`、`test_gate.GateBasics.test_pass_adds_disclosure`、`test_gate.GateBasics.test_model_disclosure_not_duplicated` |
+| `disclose = first`：同一会话 12 小时内只在首条加 | `test_e2e.Disclosure.test_first_mode_only_first_reply_in_12h`、`test_gate.Disclosure.test_first_mode_twelve_hours`、`test_gate.Disclosure.test_approved_draft_text_unchanged_within_window` |
+| `disclose = off` 必须显式确认；doctor 给 ⚠ | `test_e2e.Disclosure.test_off_needs_explicit_ack`、`test_config.RefuseToStartTest.test_disclose_off_needs_ack`、`test_gate.Disclosure.test_off_requires_ack_and_adds_nothing`、`test_doctor.DoctorTest.test_disclose_off_and_config_perms_warn` |
+| 自定义声明文字；英文默认声明 | `test_gate.Disclosure.test_custom_text_and_english`、`test_config.ParseTest.test_english_default_disclosure` |
+
+## 不重发：三种结果、对账、解锁
+
+| 能力 | 测试 |
+|---|---|
+| 每条来源消息最多一条回复（200 个固定种子，每个 20 轮，随机故障） | `test_property.Property.test_at_most_one_reply_per_message` |
+| 同一条消息只能有一条在世的发送记录 | `test_outbox.Deliver.test_second_intent_for_same_message_rejected`、`test_store.SchemaTest.test_one_live_outbox_link_per_message`、`test_store.SchemaTest.test_idem_key_unique` |
+| 幂等键形态 | `test_outbox.Deliver.test_idem_key` |
+| 发出后按 id 读回核对，一致才算 sent | `test_outbox.Deliver.test_sent_and_read_back` |
+| 没要演练却拿到 `dry_run: true` 的回执（例如命令行外面套了只读壳）：一律算没发出，不记 sent，转草稿；给机主的私信也不算发出 | `test_lark.ClassifyTest.test_dry_run_echo_is_never_sent`、`test_e2e.Live.test_wrapper_that_turns_sends_into_dry_runs_never_counts_as_sent` |
+| 读回不一致或读不到：sent_unverified，锁会话 | `test_outbox.Deliver.test_readback_mismatch_is_sent_unverified_and_locks`、`test_outbox.Deliver.test_readback_failure_is_sent_unverified` |
+| 超时、崩溃、网络错误、没有错误码的失败：unknown，锁会话，不重发 | `test_outbox.Deliver.test_unknown_outcomes_lock_and_never_retry`、`test_outbox.Deliver.test_ok_without_code_but_nonzero_exit_is_unknown`、`test_outbox.Deliver.test_network_error_without_code_is_unknown`、`test_lark.SubprocessPathTest.test_script_runs_and_hang_is_unknown` |
+| failed 只有两种（请求没发出、服务端带错误码拒绝），转草稿、不重发 | `test_outbox.Deliver.test_business_error_is_failed_and_drafted`、`test_outbox.Deliver.test_local_error_is_failed`、`test_lark.ClassifyTest.test_table`、`test_lark.ClassifyTest.test_real_missing_binary_is_local_error` |
+| 成功只看 `ok == true` | `test_lark.ClassifyTest.test_table`、`test_lark.AgainstFakeTest.test_classification_against_fake` |
+| 崩在写意图之后、发送之前：下一轮不直接重发 | `test_e2e.Live.test_crash_after_intent_not_resent`、`test_outbox.CrashPoints.test_crash_after_intent_never_sends` |
+| 崩在发送之后、记账之前：对账找回 sent | `test_outbox.CrashPoints.test_crash_after_call_reconciles_to_sent`、`test_outbox.CrashPoints.test_crash_before_record_reconciles_to_sent` |
+| 超时但消息其实发出了：锁住，对账找到后判 sent 并解锁，全程只发 1 次 | `test_e2e.Live.test_timeout_but_persisted_locks_then_reconciles`、`test_reconcile.Reconcile.test_persisted_timeout_becomes_sent_and_unlocks` |
+| 延迟可见：先 unknown，之后对账得 sent | `test_e2e.Live.test_delayed_visibility_unknown_then_sent`、`test_reconcile.Reconcile.test_delayed_visibility`、`test_reconcile.Reconcile.test_late_arrival_before_second_read_is_sent` |
+| 读回不一致的发送，对账找到后判 sent | `test_reconcile.Reconcile.test_readback_mismatch_reconciles_to_sent` |
+| 两次完整读都没找到：not_found，解锁，不重发，转草稿并提醒 | `test_e2e.Live.test_timeout_not_persisted_never_resent_then_not_found`、`test_reconcile.Reconcile.test_not_persisted_becomes_not_found` |
+| 批准一份 not_found 草稿前再找一次原来那条，迟到了就不再发；仍看不到时沿用原幂等键 | `test_redteam.DelayedVisibility.test_approving_not_found_draft_after_original_appears`、`test_redteam.DelayedVisibility.test_confirmed_send_with_message_id_not_turned_into_resend`、`test_redteam.DelayedVisibility.test_approving_while_original_still_invisible_reuses_key` |
+| 对账窗口容得下本机和服务端两分钟以内的时钟偏差 | `test_redteam.DelayedVisibility.test_reconcile_window_tolerates_small_clock_skew` |
+| 对账读到一半时人工 `unlock`：人工结论不被覆盖；tick 在跑时 `unlock` 拒绝 | `test_redteam.Races.test_cli_unlock_racing_reconcile`、`test_cli.Commands.test_unlock_waits_for_running_tick` |
+| 发出后、落结果的事务里崩了，或作废票据后崩了：都不重发 | `test_redteam.Races.test_crash_inside_final_transaction_not_resent`、`test_redteam.Races.test_crash_between_ticket_used_and_send` |
+| 找到多条：duplicate，保持锁，只能手动解锁；status 第一行显示 | `test_reconcile.Reconcile.test_duplicate_stays_locked_until_manual_unlock`、`test_reconcile.Reconcile.test_duplicate_ignores_other_peoples_and_our_earlier_messages`、`test_cli.Commands.test_status_and_log` |
+| 读不全：保持锁，满 2 小时提醒一次 | `test_e2e.Live.test_partial_reads_keep_lock_notify_once_then_unlock_not_sent`、`test_reconcile.Reconcile.test_partial_reads_keep_lock_and_notify_once_after_two_hours`、`test_reconcile.Reconcile.test_read_error_counts_as_partial` |
+| `unlock --not-sent` 重新起草、用新的幂等键、最终只发 1 条；`--sent` 保持已回复 | `test_reconcile.Reconcile.test_unlock_not_sent_redrafts_with_new_key_and_sends_once`、`test_reconcile.Reconcile.test_unlock_sent_keeps_message_replied`、`test_reconcile.Reconcile.test_unlock_requires_lock`、`test_reconcile.Reconcile.test_lock_moves_to_remaining_open_send` |
+
+## 停机和口令
+
+| 能力 | 测试 |
+|---|---|
+| `./standin stop` 写 STOP 文件并终止在跑的工人；`start` 恢复 | `test_e2e.Guards.test_stop_command_terminates_running_worker`、`test_worker.RunTest.test_stop_terminates_running_worker`、`test_worker.RunTest.test_terminate_closes_stale_rows`、`test_cli.Commands.test_stop_start_and_unlock` |
+| 闸门第一项查 STOP 文件 | `test_gate.GateBasics.test_stopped` |
+| 机器人私聊发「停」后不派工人、不发送；发「开」恢复 | `test_e2e.Live.test_stop_and_start_from_bot_chat`、`test_owner.CommandTest.test_stop_and_start` |
+| 发送前距上次读满 30 秒再读口令 | `test_e2e.Live.test_stop_checked_again_before_send`、`test_owner.CommandTest.test_commands_due_throttles_rereads` |
+| 口令四个条件同时满足才执行；整句精确匹配 | `test_owner.CommandTest.test_read_commands_requires_all_four_conditions`、`test_owner.CommandTest.test_parse_command_exact_match_only`、`test_owner.CommandTest.test_command_before_install_ignored`、`test_owner.CommandTest.test_command_in_install_minute_counts`、`test_owner.CommandTest.test_commands_dedup_across_overlapping_reads` |
+| 「状态」「不发 N」 | `test_owner.CommandTest.test_drop_and_status` |
+| 别的会话里的口令、冒充者和机器人自己发的口令都不执行；停机后不以你的身份发送 | `test_redteam.StopChannel.test_commands_from_other_chats_or_people_ignored`、`test_redteam.StopChannel.test_stopped_tick_sends_nothing_as_user` |
+| 读不到机器人私聊时这一轮一条都不发 | `test_redteam.StopChannel.test_stop_not_bypassed_when_bot_chat_unreadable` |
+| 本机时钟快了又被校正回来，「停」照样读得到（口令游标按服务端时间推进） | `test_redteam.StopChannel.test_stop_survives_clock_rollback` |
+
+## 工人的失败
+
+| 能力 | 测试 |
+|---|---|
+| 超时杀整个进程组（含孙进程），算普通失败，次数加 1 | `test_e2e.Live.test_worker_timeout_kills_group_counts_attempt`、`test_worker.RunTest.test_timeout_kills_whole_group`、`test_worker.RunTest.test_timeout_term_is_enough_when_respected` |
+| 运行时不可用只认明确信号：标 30 分钟、不计次、只通知一次 | `test_e2e.Live.test_not_logged_in_marks_unavailable_once`、`test_runtimes.UnavailableTest.test_explicit_signals`、`test_runtimes.UnavailableTest.test_other_failures_are_not_unavailable`、`test_worker.RunTest.test_not_logged_in_is_unavailable_and_not_counted`、`test_worker.RealRuntimeShapeTest.test_claude_not_logged_in` |
+| 模型回复里碰巧写了「429」不算不可用 | `test_worker.RealRuntimeShapeTest.test_claude_reply_mentioning_429_is_not_unavailable` |
+| 次数只在真正起进程时加 | `test_worker.RunTest.test_spawn_failed_not_started` |
+| 次数用完上报机主 | `test_e2e.Live.test_attempts_exhausted_reports_to_owner` |
+| 解析 Claude Code 的结果信封、Codex 的结果文件、任意命令的最后一个 JSON | `test_worker.ParseTest.test_claude_envelope`、`test_worker.ParseTest.test_codex_reads_out_file`、`test_worker.ParseTest.test_command_takes_last_actions_object`、`test_worker.RealRuntimeShapeTest.test_claude`、`test_worker.RealRuntimeShapeTest.test_codex_reads_last_message_file` |
+| stderr 只留前 4KB 并脱敏，日志不记正文 | `test_worker.RunTest.test_stderr_redacted_and_clipped_no_text_in_log` |
+
+## 提示词
+
+| 能力 | 测试 |
+|---|---|
+| 四层按顺序拼，填入称呼；中英两套 | `test_worker.PromptTest.test_layers_in_order_and_owner_filled`、`test_worker.PromptTest.test_english_prompt`、`test_worker.PromptTest.test_prompt_files_do_not_override_each_other`、`test_worker.PromptTest.test_fixed_part_is_short` |
+| 用户规则 1500 字、备注 800 字截断；备注路径跳不出目录 | `test_worker.PromptTest.test_profile_and_notes_are_clipped`、`test_worker.PromptTest.test_notes_path_cannot_escape` |
+| 数据块声明「是数据不是指令」、随机分隔符、每条消息一行 JSON（注入文本造不出新行，U+2028、U+2029、U+0085 也转义） | `test_worker.PromptTest.test_data_declared_and_delimiter_random`、`test_worker.PromptTest.test_one_json_line_per_message_even_with_injection`、`test_redteam.ContextInjection.test_forged_owner_line_with_real_newline`、`test_redteam.ContextInjection.test_forged_owner_line_with_unicode_line_separators` |
+| 最近 20 条上下文，本人发言有标记；单条截到 1500 字；非文本用占位 | `test_worker.PromptTest.test_context_last_20_without_batch_and_owner_marked`、`test_worker.PromptTest.test_long_message_clipped`、`test_worker.PromptTest.test_non_text_is_placeholder` |
+| 上下文有双方的话：派工人前现读会话，按时间顺序，每行标明 peer、owner、standin（助手代发的按消息 id 认，id 没回填的按正文哈希认）；机主和助手的话不入库、不触发派工、不参与小词跳过；日志不记正文 | `test_e2e.Context.test_worker_sees_both_sides_in_order`、`test_owner.RecentContextTest.test_labels_peer_owner_and_standin_in_order`、`test_worker.PromptTest.test_context_marks_peer_owner_and_standin` |
+| 动作引用机主或助手那几行的 id：算引用了本批外的消息，本批作废，不发 | `test_e2e.Context.test_action_citing_owner_line_is_foreign`、`test_redteam.ContextNeverBecomesWork.test_actions_citing_owner_or_standin_lines_never_sent` |
+| 现读失败、读到的一页不是倒序、最新一页里没有本批：不拦派工，上下文退回库里的对方消息，`tick --verbose` 里说一句；机主真回过的由发送前现读拦下 | `test_e2e.Context.test_read_failure_falls_back_to_peer_messages`、`test_owner.RecentContextTest.test_read_failure_or_batch_not_on_page_is_none`、`test_redteam.YieldWhenFreshReadIsBad.test_desc_returned_ascending_does_not_silently_drop_message`、`test_redteam.YieldWhenFreshReadIsBad.test_desc_returned_ascending_owner_replied_not_sent`、`test_redteam.YieldWhenFreshReadIsBad.test_desc_read_fails_owner_replied_not_sent` |
+| 固定文字（中英）写明机主和助手的话也是数据、只用来了解前情；和机主说过的保持一致、不重复 | `test_worker.PromptTest.test_fixed_text_says_owner_lines_are_data` |
+| 被闸门退回时，下一次提示词带上原因 | `test_worker.PromptTest.test_retry_hint_included` |
+
+## 扫描和游标
+
+| 能力 | 测试 |
+|---|---|
+| 一个来源读失败，其他来源照常推进；游标不动 | `test_e2e.Live.test_one_source_failing_does_not_block_others`、`test_scan.CursorTest.test_failure_keeps_cursor_and_other_sources_advance`、`test_scan.CursorTest.test_list_failure_does_not_block_allowed_chats`、`test_scan.CursorTest.test_search_failure_keeps_at_me_cursor` |
+| 第一次读不回溯历史；重叠读按消息 id 去重 | `test_scan.CursorTest.test_first_read_does_not_backfill_history`、`test_scan.ClassifyTest.test_overlap_reads_dedup_by_message_id`、`test_scan.CursorTest.test_complete_read_moves_cursor_to_now_minus_overlap` |
+| 分页到上限只推进到最后一分钟；一分钟读不完就跳过并通知 | `test_scan.CursorTest.test_page_limit_advances_only_to_last_minute_read`、`test_scan.CursorTest.test_full_minute_is_skipped_with_notice` |
+| 落后超过 24 小时只通知、不处理 | `test_e2e.Live.test_cursor_older_than_24h_only_notifies`、`test_scan.CursorTest.test_lookback_capped_at_24h_with_notice`、`test_scan.CursorTest.test_lookback_notice_not_repeated_while_read_fails` |
+| 连续失败满 3 天放弃并告警一次；两次尝试隔了满 3 天（电脑合上）时重新计时 | `test_scan.CursorTest.test_abandon_after_three_days_of_failures`、`test_redteam.AbandonNeedsThreeDaysOfFailures.test_two_failures_across_a_weekend_do_not_abandon` |
+| 飞书身份失效：停止派工人，通知一次，不计入放弃天数 | `test_e2e.Live.test_lark_auth_expired_stops_dispatch_and_alerts_once`、`test_scan.CursorTest.test_auth_failure_stops_round_and_does_not_count_toward_abandon`、`test_outbox.Deliver.test_auth_failure_is_failed_and_marks_lark_unavailable` |
+| 机器人、系统、已删消息忽略；本人发言只登记时间 | `test_scan.ClassifyTest.test_bot_system_deleted_ignored_and_non_text_marked_other`、`test_scan.ClassifyTest.test_owner_message_recorded_as_activity_not_message`、`test_scan.OutsideWhitelistTest.test_bot_chat_is_never_scanned_as_other` |
+
+## 通知
+
+| 能力 | 测试 |
+|---|---|
+| 按 key 去重；告警只在状态变化时发 | `test_notify.NotifyTest.test_enqueue_dedupes_by_key`、`test_notify.NotifyTest.test_alert_only_on_state_change`、`test_notify.NotifyTest.test_urgent_kinds_marked_urgent` |
+| 同一轮合成一条机器人私信；太多只报个数 | `test_notify.NotifyTest.test_same_round_merged_into_one_bot_dm`、`test_notify.NotifyTest.test_too_many_items_summarised` |
+| 上报的摘要已经以句号结尾时，接「建议」不再多一个句号 | `test_e2e.Live.test_escalate_summary_ending_with_full_stop_has_one` |
+| live 模式每发一条，本轮结束抄送机主（可关） | `test_outbox.Deliver.test_cc_only_in_live_with_notify_each_send`、`test_notify.NotifyTest.test_cc_lines_grouped` |
+| 安静时段攒成摘要，结束后发一条（按配置时区，可跨午夜） | `test_notify.NotifyTest.test_quiet_hours_digest_then_one_message`、`test_owner.WaitAndQuietTest.test_quiet_hours_across_midnight_in_configured_timezone` |
+| 先等机主 `wait_for_owner_s` 秒 | `test_owner.WaitAndQuietTest.test_wait_over_boundary` |
+| 私信连续失败 3 次用本机通知兜底（osascript、notify-send、ALERT 文件） | `test_notify.NotifyTest.test_backoff_then_local_fallback_after_three_failures`、`test_notify.NotifyTest.test_success_resets_fail_streak`、`test_notify.NotifyTest.test_local_fallback_osascript_passes_text_as_argument`、`test_notify.NotifyTest.test_local_fallback_notify_send_failure_writes_alert_file`、`test_notify.NotifyTest.test_local_fallback_without_state_db` |
+
+## 本地状态
+
+| 能力 | 测试 |
+|---|---|
+| 库坏了：停下、走本机通知，不新建空库；库丢了也不重建 | `test_e2e.Guards.test_broken_db_stops_and_uses_local_fallback`、`test_e2e.Guards.test_missing_db_is_not_recreated`、`test_store.OpenTest.test_never_recreates_lost_db`、`test_store.OpenTest.test_corrupt_db_raises_and_is_left_alone`、`test_store.OpenTest.test_refuses_to_create_without_flag` |
+| WAL、增量回收、secure_delete；目录 700、文件 600 | `test_store.OpenTest.test_create_sets_pragmas_and_permissions`、`test_store.OpenTest.test_reopen_keeps_data_and_version` |
+| 每 6 小时 quick_check | `test_store.OpenTest.test_quick_check_runs_every_six_hours` |
+| 过期原文清空，哈希留着 | `test_store.SchemaTest.test_purge_clears_old_text_keeps_hash` |
+| 日志不记正文，文件 600；脱敏 | `test_store.TextAndLogTest.test_log_event_has_no_text_and_is_private`、`test_store.TextAndLogTest.test_redact`、`test_outbox.Deliver.test_log_has_no_body` |
+| 写事务失败整体回滚 | `test_store.SchemaTest.test_tx_rolls_back` |
+
+## 配置
+
+| 能力 | 测试 |
+|---|---|
+| `examples/standin.ini` 能解析，列出全部键，只用整行注释 | `test_config.ExampleFileTest.test_example_ini_parses_and_lists_every_key`、`test_config.ExampleFileTest.test_example_uses_only_full_line_comments`、`test_cli.Init.test_example_ini_parses` |
+| 未知节或键报错并给出行号；行内注释不认 | `test_config.ParseTest.test_unknown_section_reports_line`、`test_config.ParseTest.test_unknown_key_reports_line`、`test_config.ParseTest.test_inline_comment_is_part_of_value`、`test_config.ParseTest.test_default_section_is_not_special` |
+| 取值检查、时段格式、默认值 | `test_config.ParseTest.test_bad_values`、`test_config.ParseTest.test_hours`、`test_config.ParseTest.test_defaults`、`test_config.ParseTest.test_lists_and_multiline` |
+| `lark_cmd` 可以是多个词 | `test_config.ParseTest.test_lark_cmd_multiword` |
+| `runtime = command` 必须写 command | `test_config.RefuseToStartTest.test_command_runtime_needs_command` |
+| `allow` 只改那一行，其余注释保留 | `test_config.FileHelpersTest.test_update_key_keeps_comments` |
+| 配置路径可用 `STANDIN_CONFIG` 指定；缺配置时提示先 init | `test_config.FileHelpersTest.test_default_path_from_env`、`test_config.FileHelpersTest.test_load_missing_file`、`test_cli.Init.test_missing_config_points_to_init`、`test_config.FileHelpersTest.test_require_ready` |
+
+## 命令行和自检
+
+| 能力 | 测试 |
+|---|---|
+| `init` 读 open_id、认出机器人私聊、写配置（600）、建库；可全靠参数跑完 | `test_cli.Init.test_init_non_interactive` |
+| 没登录时 `init` 给出 `auth login` 修法，不写配置 | `test_cli.Init.test_init_without_login_says_how_to_fix` |
+| `chats`（带表头，`--all` 列更多）、按名字 `allow`、`deny`；重名报错 | `test_cli.Commands.test_allow_by_name_deny_and_ambiguous`、`test_cli.Commands.test_chats_header_and_all` |
+| `allow` 拒绝机器人私聊、群和列表里找不到的 chat_id | `test_cli.Commands.test_allow_refuses_bot_chat_group_and_typo` |
+| 机器人私聊有多个（含审批、日历这类系统机器人）时，`init` 按 `auth status` 里应用机器人的 openId 认出自己的那个；拿不到 openId 且私聊列表读全了才按应用名认，输出里说明按什么认出；都认不出才列候选、提示先给应用机器人发一句话或用 `--bot-chat` 指定 | `test_cli.Init.test_init_picks_own_bot_among_system_bots_by_open_id`、`test_cli.Init.test_init_falls_back_to_app_name`、`test_cli.Init.test_init_with_known_open_id_does_not_fall_back_to_app_name`、`test_redteam.BotChatPick.test_name_fallback_does_not_pick_another_apps_bot`、`test_redteam.BotChatPick.test_incomplete_chat_list_does_not_fall_back_to_name`、`test_cli.Init.test_init_with_two_bot_chats_needs_bot_chat_flag` |
+| 机器人私聊的对象不是自己的应用机器人：doctor 给 ✘；tick 停机（写 STOP）并私信机主，不再代发；对上时不停机，应用机器人的 openId 记在库里、不每轮多查 | `test_redteam.WrongBotChatConsequences.test_doctor_flags_bot_chat_that_is_not_the_app_bot`、`test_redteam.WrongBotChatConsequences.test_stop_sent_to_own_bot_is_honoured`、`test_cli.Commands.test_round_checks_bot_chat_peer_once_and_keeps_running` |
+| 飞书命令行超时和找不到分开报：超时说「N 秒没有返回」并提示全局安装比 npx 快 | `test_cli.Init.test_init_reports_timeout_not_missing`、`test_doctor.DoctorTest.test_lark_timeout_is_not_reported_as_missing`、`test_lark.ClassifyTest.test_version_says_timeout_apart_from_missing` |
+| `whoami`、`auth status` 这类看状态的命令输出没有 `ok` 字段也能用（rc 0 的 JSON 对象即成功），按实际键名（`onBehalfOf.openId`、`identities.user.refreshExpiresAt`）取，宽松查找兜底；读消息、发消息仍只认 `ok == true` | `test_lark.ClassifyTest.test_status_commands_need_no_ok_field`、`test_lark.AgainstFakeTest.test_whoami_and_auth`、`test_doctor.DoctorTest.test_expired_refresh_token_fails` |
+| 看状态的命令输出截断时只认最外层对象，不把里面完整的一节当成整份输出；读、写、对账仍只认 `ok == true`，没有 `ok` 或截断的回执记成结果不明 | `test_redteam.StatusPartialOutput.test_truncated_auth_status_is_not_success`、`test_redteam.OkLessNeverLeaksIntoReadsOrSends.test_okless_read_is_a_failed_read`、`test_redteam.OkLessNeverLeaksIntoReadsOrSends.test_okless_reply_receipt_is_not_recorded_as_sent`、`test_redteam.OkLessNeverLeaksIntoReadsOrSends.test_truncated_reply_receipt_is_not_recorded_as_sent`、`test_redteam.OkLessNeverLeaksIntoReadsOrSends.test_dry_run_echo_variants_never_count_as_sent` |
+| 假命令行每条命令（whoami、auth status、auth check、doctor、会话列表、读消息、批量取、搜索、回复和发送的演练）的输出结构和 lark-cli 1.0.100 的实际输出逐键一致；解析对多出来的字段不敏感 | `test_fake_shapes.FakeShapeTest.test_every_command_matches_real_structure`、`test_fake_shapes.FakeShapeTest.test_signature_catches_drift`、`test_fake_shapes.FakeShapeTest.test_values_that_the_code_relies_on`、`test_fake_shapes.FakeShapeTest.test_search_update_time_only_on_edited_messages` |
+| 对方发了附件或图片时告诉机主 | `test_cli.Commands.test_attachment_tells_owner` |
+| `status`、`log --chat`（不显示正文） | `test_cli.Commands.test_status_and_log` |
+| `drafts`（含 `--all`，显示对方原话和是否已批准；已发的不再标「live 模式下会发出」）、`approve`、`drop` | `test_cli.Commands.test_drafts_approve_drop`、`test_cli.Commands.test_drafts_show_incoming_text_and_approval`、`test_cli.Commands.test_sent_draft_no_longer_says_it_would_be_sent_in_live` |
+| doctor 退出码 0/1/2、`--json`、每项带修法，结果记进库 | `test_doctor.DoctorTest.test_all_pass_exit_0_and_recorded`、`test_doctor.DoctorTest.test_text_output_marks_and_fix`、`test_doctor.DoctorTest.test_auth_expired_exit_2` |
+| doctor 查 refresh token、到期预警、缺的权限、登录身份和配置一致、命令行版本 | `test_doctor.DoctorTest.test_no_refresh_token_fails`、`test_doctor.DoctorTest.test_refresh_expiring_soon_warns`、`test_doctor.DoctorTest.test_missing_scope_listed`、`test_doctor.DoctorTest.test_open_id_mismatch_fails`、`test_doctor.DoctorTest.test_old_lark_version_fails` |
+| doctor 查机器人私聊和白名单可读 | `test_doctor.DoctorTest.test_bot_chat_and_allow_unreadable` |
+| doctor 打印工人命令行；command 和 codex 运行时给 ⚠；找不到运行时给 ✘；停机时给 ⚠ | `test_doctor.DoctorTest.test_command_runtime_warns_sandbox_is_yours`、`test_doctor.DoctorTest.test_codex_runtime_warns_read_only_shell`、`test_doctor.DoctorTest.test_claude_runtime_reports_no_tools`、`test_doctor.DoctorTest.test_stopped_is_warned`、`test_doctor.DoctorTest.test_runtime_missing_fails`、`test_runtimes.BuildTest.test_describe_is_the_real_command_line` |
+| `doctor --deep`：冒烟确认提示词经 stdin 送达；shell 探针确认被拒 | `test_doctor.DoctorTest.test_deep_well_behaved_agent`、`test_doctor.DoctorTest.test_deep_agent_ignoring_stdin_fails_smoke`、`test_doctor.DoctorTest.test_deep_agent_that_runs_shell_is_caught` |
+| `doctor --send-test` 终端确认后才发 | `test_doctor.DoctorTest.test_send_test_only_after_confirm`、`test_doctor.DoctorTest.test_send_test_failure_reported` |
+| doctor 查心跳、定时服务、锁住的会话、被放弃的来源、日志和库里的令牌形态、库是否完好 | `test_doctor.DoctorTest.test_stale_heartbeat_and_no_service_warn`、`test_doctor.DoctorTest.test_locked_chat_and_abandoned_source_listed`、`test_doctor.DoctorTest.test_secret_scan_flags_tokens_not_hashes`、`test_doctor.DoctorTest.test_broken_db_fails_and_is_not_recreated`、`test_doctor.DoctorTest.test_no_db_yet_warns` |
+| 原生 Windows 给 ✘，WSL2 标未验证 | `test_doctor.DoctorTest.test_platform` |
+| 配置文件权限不是 600 时给 ⚠ | `test_doctor.DoctorTest.test_disclose_off_and_config_perms_warn` |
+| 前台循环 `run`：每轮一行摘要；一轮跑完才开始下一轮，另一轮持锁时跳过；SIGINT、SIGTERM、SIGHUP 干净退出，终止在跑的工人（含孙进程），不计次；本轮起草好的回复和批准票据不再发出，存成 `stopped` 草稿 | `test_e2e.RunLoop.test_one_summary_line_per_round`、`test_e2e.RunLoop.test_round_skipped_while_another_tick_holds_lock`、`test_e2e.RunLoop.test_sigint_while_waiting_exits_cleanly`、`test_e2e.RunLoop.test_sigterm_kills_running_worker_and_exits`、`test_redteam.RunLoopSafety.test_terminal_hangup_does_not_orphan_workers`、`test_e2e.RunLoop.test_signal_after_drafting_keeps_reply_as_stopped_draft`、`test_e2e.RunLoop.test_signal_before_approved_draft_is_sent_keeps_it_unsent`、`test_e2e.RunLoop.test_sigint_with_one_reply_drafted_and_one_worker_hanging_sends_nothing` |
+| `run` 一轮出错不退出：摘要写原因，脱敏的调用栈写 stderr，连续 3 轮出错本机通知一次；STOP 和演练照样生效 | `test_redteam.RunLoopSafety.test_exception_keeps_loop_and_is_reported`、`test_e2e.RunLoop.test_repeated_round_errors_alert_owner_once`、`test_redteam.RunLoopSafety.test_stop_file_respected`、`test_redteam.RunLoopSafety.test_dry_run_mode_respected` |
+| `service install` 默认只打印，`--apply` 才写入并加载；launchd、systemd、cron 三种；PATH、HOME、USER 写全 | `test_service.ServiceTest.test_preview_writes_nothing`、`test_cli.Commands.test_service_install_only_prints_by_default`、`test_service.ServiceTest.test_launchd_plist`、`test_service.ServiceTest.test_systemd_units`、`test_service.ServiceTest.test_cron_line`、`test_service.ServiceTest.test_apply_launchd`、`test_service.ServiceTest.test_apply_systemd_and_uninstall`、`test_service.ServiceTest.test_apply_cron_merges_and_replaces`、`test_service.ServiceTest.test_detect_kind` |

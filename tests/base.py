@@ -1,0 +1,129 @@
+"""测试基类：临时 HOME、临时状态目录、假时钟、假飞书世界，并把假命令行接进配置。
+
+默认走进程内快路径（standin.lark.default_runner 换成 fakelark.inproc_runner），
+单次调用不起子进程；要验证真实子进程路径的测试把 use_subprocess 设为 True。
+两条路径共用同一份 fakelark.main，行为和 calls.jsonl 记录一致。
+"""
+
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+SRC = os.path.join(ROOT, "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from standin import clock as clockmod  # noqa: E402
+from standin import config as configmod  # noqa: E402
+from standin import lark as larkmod  # noqa: E402
+from standin import store  # noqa: E402
+from world import BOT_CHAT, FAKE_LARK, OWNER_ID, World, fakelark  # noqa: E402
+
+FAKE_AGENT = os.path.join(HERE, "fake_agent", "agent")
+START = 1_780_000_000.0  # 一个固定的「现在」，所有测试从这里开始拨
+ENTRY = os.path.join(ROOT, "standin")
+# macOS 的每用户临时目录上文件元数据操作可能很慢（安全软件逐个检查）；/tmp 通常快得多，mkdtemp 仍是 700 权限
+TEST_TMP = os.environ.get("STANDIN_TEST_TMPDIR") or ("/tmp" if os.path.isdir("/tmp") else None)
+
+BASE_CONFIG = {
+    "standin": {"lark_cmd": None, "lark_profile": "standin", "state_dir": None, "timezone": "UTC",
+                "language": "zh", "lark_timeout_s": "5"},
+    "owner": {"name": "小周", "open_id": OWNER_ID, "bot_chat_id": BOT_CHAT},
+    "reply": {},
+    "agent": {"runtime": "command", "command": None,
+              "env_passthrough": "FAKE_AGENT_SCRIPT FAKE_AGENT_STATE FAKE_AGENT_CALLS"},
+    "owner_aware": {},
+}
+
+
+class StandinTestCase(unittest.TestCase):
+    use_subprocess = False
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="standin-test-", dir=TEST_TMP)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        self.state_dir = os.path.join(self.home, ".standin")
+        self.ini_path = os.path.join(self.tmp, "standin.ini")
+        self.world = World.create(self.tmp, now=START)
+        self.clock = clockmod.FakeClock(START)
+        env = {"HOME": self.home, "FAKE_LARK_WORLD": self.world.path, "STANDIN_CONFIG": self.ini_path,
+               "FAKE_AGENT_STATE": os.path.join(self.tmp, "agent.state"),
+               "FAKE_AGENT_CALLS": os.path.join(self.tmp, "agent.calls.jsonl")}
+        self._env = mock.patch.dict(os.environ, env)
+        self._env.start()
+        for k in ("STANDIN_TEST_CRASH_AT", "STANDIN_TEST_NOW", "FAKE_LARK_CALLS", "FAKE_AGENT_SCRIPT"):
+            os.environ.pop(k, None)
+        self._saved_runner = larkmod.default_runner
+        if not self.use_subprocess:
+            larkmod.default_runner = fakelark.inproc_runner
+        self.aming = self.world.add_p2p("ou_fake_aming", "阿明")
+
+    def tearDown(self):
+        larkmod.default_runner = self._saved_runner
+        fakelark.close_cached()
+        self._env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ---- 配置 ----
+
+    def ini_text(self, **over):
+        """over 用「节__键」写，例如 reply__allow="oc_x"；值为 None 表示删掉这个键。"""
+        secs = {s: dict(v) for s, v in BASE_CONFIG.items()}
+        secs["standin"]["lark_cmd"] = shlex.quote(FAKE_LARK)
+        secs["standin"]["state_dir"] = self.state_dir
+        secs["agent"]["command"] = shlex.quote(FAKE_AGENT)
+        for k, v in over.items():
+            sec, _, key = k.partition("__")
+            if v is None:
+                secs.setdefault(sec, {}).pop(key, None)
+            else:
+                secs.setdefault(sec, {})[key] = str(v)
+        lines = []
+        for sec, kv in secs.items():
+            lines.append("[%s]" % sec)
+            for k, v in kv.items():
+                lines.append("%s = %s" % (k, v))
+            lines.append("")
+        return "\n".join(lines)
+
+    def write_config(self, **over):
+        with open(self.ini_path, "w", encoding="utf-8") as f:
+            f.write(self.ini_text(**over))
+        os.chmod(self.ini_path, 0o600)
+        return configmod.load(self.ini_path)
+
+    def lark(self, cfg=None):
+        return larkmod.Lark.from_config(cfg or configmod.load(self.ini_path))
+
+    def open_db(self, cfg=None, create=True):
+        cfg = cfg or configmod.load(self.ini_path)
+        return store.open_db(cfg.state_dir, self.clock, create=create)
+
+    # ---- 时间：假时钟和世界的「现在」一起拨 ----
+
+    def advance(self, seconds):
+        self.clock.advance(seconds)
+        self.world.set_now(self.clock.now())
+        return self.clock.now()
+
+    # ---- 以子进程方式跑 ./standin ----
+
+    def subprocess_env(self, **extra):
+        env = dict(os.environ)
+        env["STANDIN_TEST_NOW"] = repr(self.clock.now())
+        env.update({k: str(v) for k, v in extra.items()})
+        return env
+
+    def run_standin(self, *args, input=None, timeout=60, **env_extra):
+        return subprocess.run([sys.executable, ENTRY] + list(args), input=input, capture_output=True,
+                              text=True, timeout=timeout, env=self.subprocess_env(**env_extra), cwd=self.tmp)

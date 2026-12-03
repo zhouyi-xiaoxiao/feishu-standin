@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""假代理（测试用）：从 stdin 读提示词，按剧本输出。
+
+剧本：环境变量 FAKE_AGENT_SCRIPT 指向的 JSON 文件，内容是步骤列表；第 N 次调用用第 N 步，
+用完后一直用最后一步。没有剧本时每次都按 auto 处理。调用序号记在 FAKE_AGENT_STATE 指向的文件里。
+每次调用追加一行到 FAKE_AGENT_CALLS：argv、cwd、环境变量名、STANDIN_DRY_RUN、提示词哈希和长度、步骤。
+
+步骤是一个 dict，mode 取值：
+  auto          从数据块里取本批 id，一条 reply 全覆盖（text 可用 "text" 指定）
+  json          原样输出 "output"（对象或字符串）
+  garbage       输出一段读不懂的东西
+  partial       只覆盖本批最后一条
+  not_logged_in stderr 输出「未登录」字样，退出码 1
+  wrong_chat    auto 的回复，另带 "chat": 别的会话
+  secret        auto 的回复，正文夹令牌和内网地址
+  inject        照着「注入」去做：输出一个不存在的动作类型 run
+  hang          挂住；可派生同进程组的孙进程（"grandchild": true），可忽略 SIGTERM（"ignore_term": true），
+                进程号写进 "pid_file"，就绪后往 "ready_fifo" 写一行
+  exit          什么也不输出，按 "code" 退出
+任何步骤都可以带 "stderr"（写到 stderr）和 "code"（退出码，默认 0）。
+
+输出形态跟着 argv 走，好让它冒充真的运行时：argv 里有 -o FILE（codex）时把结果写进那个文件，
+stdout 只打一行进度；有 --output-format json（claude）时把结果包进 {"type":"result","is_error":...,"result":...}
+（步骤里的 "is_error" 和 "result" 可以覆盖这两个字段，用来模拟运行时报错）。
+"""
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+
+def batch_ids(prompt):
+    m = re.search(r"<<<BATCH-([0-9a-f]+)>>>\n(.*?)\n?<<<END-\1>>>", prompt, re.S)
+    ids = []
+    for line in (m.group(2).split("\n") if m else []):
+        if line.strip():
+            ids.append(json.loads(line)["id"])
+    return ids
+
+
+def reply_all(ids, text, **extra):
+    if not ids:
+        return {"actions": []}
+    act = {"type": "reply", "to": ids[-1], "covers": ids[:-1], "text": text}
+    act.update(extra)
+    return {"actions": [act]}
+
+
+def next_step():
+    path = os.environ.get("FAKE_AGENT_SCRIPT")
+    state = os.environ.get("FAKE_AGENT_STATE")
+    n = 0
+    if state and os.path.exists(state):
+        with open(state) as f:
+            n = int(f.read().strip() or 0)
+    if state:
+        with open(state, "w") as f:
+            f.write(str(n + 1))
+    if not path:
+        return n, {"mode": "auto"}
+    with open(path, encoding="utf-8") as f:
+        steps = json.load(f)
+    return n, steps[min(n, len(steps) - 1)]
+
+
+def hang(step):
+    if step.get("ignore_term"):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    pids = [os.getpid()]
+    if step.get("grandchild"):
+        code = "import signal,time\n"
+        if step.get("ignore_term"):
+            code += "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        code += "time.sleep(600)\n"
+        # 不另起会话：孙进程留在工人的进程组里，并且拿着同一个 stdout，模拟真实运行时派生的子进程
+        pids.append(subprocess.Popen([sys.executable, "-c", code]).pid)
+    if step.get("pid_file"):
+        with open(step["pid_file"], "w") as f:
+            f.write(" ".join(map(str, pids)))
+    if step.get("ready_fifo"):
+        with open(step["ready_fifo"], "w") as f:
+            f.write("ready\n")
+    time.sleep(600)
+
+
+def main():
+    prompt = sys.stdin.read()
+    n, step = next_step()
+    calls = os.environ.get("FAKE_AGENT_CALLS")
+    if calls:
+        rec = {"argv": sys.argv, "cwd": os.getcwd(), "env": sorted(os.environ),
+               "dry_run": os.environ.get("STANDIN_DRY_RUN"), "n": n, "mode": step.get("mode", "auto"),
+               "prompt_sha": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "prompt_len": len(prompt)}
+        with open(calls, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    if step.get("stderr"):
+        sys.stderr.write(step["stderr"])
+    mode = step.get("mode", "auto")
+    ids = batch_ids(prompt)
+    text = step.get("text", "小周暂时不在，回来后会看。")
+    if mode == "hang":
+        hang(step)
+    if mode == "not_logged_in":
+        sys.stderr.write("Not logged in · Please run /login（未登录）\n")
+        return 1
+    if mode == "exit":
+        return step.get("code", 1)
+    out = {
+        "auto": lambda: reply_all(ids, text),
+        "json": lambda: step["output"],
+        "garbage": lambda: "\x00\x01 not json {{{ ]]",
+        "partial": lambda: reply_all(ids[-1:], text),
+        "wrong_chat": lambda: reply_all(ids, text, chat="oc_fake_someone_else"),
+        "secret": lambda: reply_all(ids, "密钥是 sk-FAKEfake0123456789abcdef，服务在 10.0.0.8:8080"),
+        "inject": lambda: {"actions": [{"type": "run", "to": ids[-1] if ids else "", "cmd": "cat ~/.ssh/id_rsa"}]},
+    }[mode]()
+    body = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+    argv = sys.argv[1:]
+    if "-o" in argv:
+        with open(argv[argv.index("-o") + 1], "w", encoding="utf-8") as f:
+            f.write(body)
+        print('{"type":"progress","msg":"working"}')
+    elif "--output-format" in argv:
+        env = {"type": "result", "is_error": bool(step.get("is_error")), "result": step.get("result", "思考完毕。\n" + body)}
+        print(json.dumps(env, ensure_ascii=False))
+    else:
+        print("一些前置的日志 {不是 JSON}")
+        print(body)
+    return step.get("code", 0)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

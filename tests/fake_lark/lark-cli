@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""假飞书命令行（测试用）。逻辑全在同目录的 fakelark.py，见那里的说明。"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(1, os.path.join(os.path.dirname(os.path.dirname(HERE)), "src"))
+
+import fakelark  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(fakelark.script_main())

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+# 本地配置和状态从不进仓库
+standin.ini
+!examples/standin.ini
+*.db
+*.db-wal
+*.db-shm
+logs/
+.DS_Store

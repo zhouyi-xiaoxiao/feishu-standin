@@ -1,0 +1,22 @@
+# Commitment guard word list (English). Coarse filter only.
+# One regex per line, case-insensitive; lines starting with # are comments; [section] on its own line.
+[commit]
+\bI('ll| will| can| promise| guarantee)\b
+\bwill do\b
+\bno problem\b
+\bsure\b
+\bdeal\b
+\bconfirmed?\b
+\bcount on me\b
+[money]
+[$€£¥]\s*\d
+\d+(\.\d+)?\s*(usd|eur|gbp|cny|rmb|k\b|dollars?)
+\b(pay|payment|invoice|refund|budget|quote|price|fee|salary|bonus|deposit)\b
+[time]
+\b(today|tomorrow|tonight|next week|this week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|end of (the )?month)\b
+\b\d{1,2}(:\d{2})?\s*(am|pm)\b
+\b\d{1,2}[/.-]\d{1,2}\b
+[meeting]
+\b(meet|meeting|call|sync|catch up|schedule)\b
+[permission]
+\b(access|permission|grant|admin|approve|approval|account|password|whitelist|allowlist)\b
