@@ -29,6 +29,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 - 在口令群里以本人身份发「状态」「停」「开」，各跑一轮都执行了。演练模式下回执只记在本机（`notices.txt`），notify 模式下回执发进口令群。
 - 它自己发进口令群的消息都按消息 id 记成自己的，再跑一轮没有被当成口令。
 - 白名单为空时 `mode live` 被拒。
+- 自动升级：从 GitHub 用 https 克隆一份，停在 0.2.0 之前的那个提交（已有升级功能，版本号还是 0.1.0）。`update --check` 报有新版本；`update` 和跑一轮时的自动升级各做了一次，都快进到 v0.2.0、自检通过、没有发通知；再跑一轮不再升级。
 
 没有在真实租户里验证、只有自动测试的：
 
@@ -38,7 +39,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 - Codex 运行时：演练机的 Codex 靠用户配置里的自定义服务商登录，standin 传的 `--ignore-user-config` 会跳过它，`doctor --deep` 的冒烟超时，没跑通。
 - Linux、国际版 Lark。
 - 免机器人选项里没走过的：草稿通知发进口令群以及在群里回「发 N」「不发 N」（演练时白名单会话都是本人已经回过，让路了，没有产生草稿）、全自动代回、口令群失效后的降级（群里进了别人）、没配口令群时的系统通知弹窗、用 `lark-cli config init --new` 新建又不发布版本的应用。
-- 自动升级：只用临时目录里的本地 git 仓库当远端测过，没有经 https 或 ssh 从真实的代码托管站拉过。
+- 自动升级里没走过的：ssh 远端、自检不过后的回滚、做到一半被打断后的恢复。
 - `examples/agent_http.py`：只对本机起的假 HTTP 服务测过。
 
 演练暴露过的问题都改了并补了测试，例如：`whoami` 和 `auth status` 的输出没有 `ok` 字段、键名是驼峰；`auth status` 不带 `--verify` 时不给机器人的 openId；一个账号里有十几个机器人私聊；每轮都读白名单外私聊太慢。假命令行的输出结构现在和 1.0.100 的真实输出逐键对齐（`tests/test_fake_shapes.py`）。
