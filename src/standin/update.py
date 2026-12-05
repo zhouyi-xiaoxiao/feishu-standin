@@ -75,7 +75,7 @@ def run(root, db, cfg, clock, check=False, python=None):
     if not check and store.get_meta(db, "update_pending"):
         return _recover(root, db, cfg, now, python, cur)
     res = {"result": "skipped", "why": _blocked(root, db, cfg), "from": cur, "to": None}
-    if res["why"] != "busy":  # 在途发送一结束就该再试；其余原因按间隔再看
+    if res["why"] != "busy" and not check:  # 在途发送一结束就该再试；其余原因按间隔再看。只查（--check）不算，免得推迟自动升级
         store.set_meta(db, "update_checked_at", now)
     if res["why"] in ("no_git", "not_git", "no_origin") or res["why"] and not check:
         return _note(db, now, res)

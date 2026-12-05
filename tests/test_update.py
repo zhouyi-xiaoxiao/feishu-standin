@@ -365,6 +365,11 @@ class Auto(UpdateCase):
         self.advance(24 * 3600)
         self.assertEqual(self.auto()["result"], "updated")
 
+    def test_check_only_does_not_delay_auto_update(self):
+        self.assertEqual(update.run(self.app, self.db, self.cfg, self.clock, check=True)["result"], "available")
+        self.assertIsNone(store.get_meta(self.db, "update_checked_at"))
+        self.assertEqual(self.auto()["result"], "updated")
+
     def test_off_by_config_or_env_never_fetches(self):
         git(self.app, "remote", "set-url", "origin", os.path.join(self.tmp, "gone"))  # 真去取就会报 fetch
         self.cfg = self.write_config(update__auto="off")

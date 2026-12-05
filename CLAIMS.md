@@ -298,7 +298,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 能力 | 测试 |
 |---|---|
 | 快进到 `origin` 上最高的发布标签，升级成功不发通知；`status` 显示结果 | `test_update.Upgrade.test_fast_forwards_to_highest_tag_and_logs`、`test_update.Commands.test_update_check_and_update_by_hand_even_with_auto_off` |
-| `update --check` 只看不动；`update` 手动升级，`auto = off` 时也能用 | `test_update.Upgrade.test_check_only_does_not_move`、`test_update.Commands.test_update_check_and_update_by_hand_even_with_auto_off` |
+| `update --check` 只看不动，也不推迟下一次自动升级；`update` 手动升级，`auto = off` 时也能用 | `test_update.Upgrade.test_check_only_does_not_move`、`test_update.Auto.test_check_only_does_not_delay_auto_update`、`test_update.Commands.test_update_check_and_update_by_hand_even_with_auto_off` |
 | 只认 `vX.Y.Z`，不合规的标签名和更低的版本都忽略 | `test_update.Upgrade.test_invalid_and_lower_tags_ignored`、`test_update.Upgrade.test_tag_names_must_be_exactly_vxyz` |
 | 自检不过就退回原来的提交，标签记成坏的不再试，只告警一次 | `test_update.Upgrade.test_failed_selfcheck_rolls_back_marks_bad_and_alerts_once` |
 | `selfcheck` 只读打开库，库比代码新时不过 | `test_update.Commands.test_selfcheck_reads_db_without_writing_and_refuses_newer_db` |
