@@ -31,6 +31,13 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 - 白名单为空时 `mode live` 被拒。
 - 自动升级：从 GitHub 用 https 克隆一份，停在 0.2.0 之前的那个提交（已有升级功能，版本号还是 0.1.0）。`update --check` 报有新版本；`update` 和跑一轮时的自动升级各做了一次，都快进到 v0.2.0、自检通过、没有发通知；再跑一轮不再升级。
 
+0.3.0 新增的功能在同一个租户里做过一遍只读演练（2026-12-07，演练模式，壳只放行读操作）：
+
+- `chats --groups` 列出群，配进 `watch_groups` 的群带 ✓；`status` 显示旁听群的个数。
+- 旁听群：刚配上的群第一次读不翻历史，取到群名。把读取位置往回拨一天后，一个群有 3 条别人的新消息，逐条转告；另一个群有 4 条，转告最新 3 条，另报「另有 1 条」，和另外数出来的条数一致。只有本人和机器人发言的群没有转告。消息表里没有新增。
+- 登录到期提醒：按真实的 `auth status` 返回算出剩余天数，没到提醒线时不提醒；把提醒线调高后生成了一条提醒，天数、到期时间和重新登录的命令都对。
+- 这些通知都只进了待发队列，演练模式下没有发出。
+
 没有在真实租户里验证、只有自动测试的：
 
 - 真发：live 模式的代回、notify 模式下批准草稿后的发送、发送后的读回和对账、锁会话。
@@ -40,6 +47,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 - Linux、国际版 Lark。
 - 免机器人选项里没走过的：草稿通知发进口令群以及在群里回「发 N」「不发 N」（演练时白名单会话都是本人已经回过，让路了，没有产生草稿）、全自动代回、口令群失效后的降级（群里进了别人）、没配口令群时的系统通知弹窗、用 `lark-cli config init --new` 新建又不发布版本的应用。
 - 自动升级里没走过的：ssh 远端、自检不过后的回滚、做到一半被打断后的恢复。
+- 0.3.0 里没走过的：旁听群和登录提醒的通知真正送达、只带读消息和读群信息两项权限的旁听、旁听群连续读失败直到放弃、登录续上后的那条提醒、对账的退避和每轮上限（要有一条结果不明的发送才会触发）。
 - `examples/agent_http.py`：只对本机起的假 HTTP 服务测过。
 
 演练暴露过的问题都改了并补了测试，例如：`whoami` 和 `auth status` 的输出没有 `ok` 字段、键名是驼峰；`auth status` 不带 `--verify` 时不给机器人的 openId；一个账号里有十几个机器人私聊；每轮都读白名单外私聊太慢。假命令行的输出结构现在和 1.0.100 的真实输出逐键对齐（`tests/test_fake_shapes.py`）。
@@ -143,6 +151,9 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 发出后、落结果的事务里崩了，或作废票据后崩了：都不重发 | `test_redteam.Races.test_crash_inside_final_transaction_not_resent`、`test_redteam.Races.test_crash_between_ticket_used_and_send` |
 | 找到多条：duplicate，保持锁，只能手动解锁；status 第一行显示 | `test_reconcile.Reconcile.test_duplicate_stays_locked_until_manual_unlock`、`test_reconcile.Reconcile.test_duplicate_ignores_other_peoples_and_our_earlier_messages`、`test_cli.Commands.test_status_and_log` |
 | 读不全：保持锁，满 2 小时提醒一次 | `test_e2e.Live.test_partial_reads_keep_lock_notify_once_then_unlock_not_sent`、`test_reconcile.Reconcile.test_partial_reads_keep_lock_and_notify_once_after_two_hours`、`test_reconcile.Reconcile.test_read_error_counts_as_partial` |
+| 读不全或读失败按 1、2、4、8、15 分钟退避，读全后清零；退避期间不读 | `test_reconcile.Reconcile.test_partial_backoff_sequence_and_full_read_clears_it`、`test_reconcile.Reconcile.test_read_error_backs_off_like_partial` |
+| 每轮最多读 5 条结果不明记录并轮流；超出上限仍先锁住；卡住的记录不挤掉新记录；读全后还在等的记录不挤掉到点的记录 | `test_reconcile.Reconcile.test_budget_reads_five_and_rotates`、`test_reconcile.Reconcile.test_all_pending_locked_even_beyond_budget`、`test_reconcile.Reconcile.test_stuck_partial_does_not_starve_new`、`test_reconcile.Reconcile.test_read_but_waiting_does_not_starve_due` |
+| 退避期间和排不上的记录满 2 小时仍提醒一次，读全过的记录不误报，读全一次后重新计 2 小时；各种了结清理状态；老库无元数据照常读；读全的轮次行为不变 | `test_reconcile.Reconcile.test_two_hour_notice_fires_during_backoff_once`、`test_reconcile.Reconcile.test_two_hour_notice_fires_for_deferred_once`、`test_reconcile.Reconcile.test_no_two_hour_notice_for_fully_read_deferred`、`test_reconcile.Reconcile.test_full_read_restarts_two_hour_clock`、`test_reconcile.Reconcile.test_recon_meta_cleared_on_every_ending`、`test_reconcile.Reconcile.test_old_db_without_recon_meta_reads_at_once`、`test_reconcile.Reconcile.test_healthy_rounds_unchanged` |
 | `unlock --not-sent` 重新起草、用新的幂等键、最终只发 1 条；`--sent` 保持已回复 | `test_reconcile.Reconcile.test_unlock_not_sent_redrafts_with_new_key_and_sends_once`、`test_reconcile.Reconcile.test_unlock_sent_keeps_message_replied`、`test_reconcile.Reconcile.test_unlock_requires_lock`、`test_reconcile.Reconcile.test_lock_moves_to_remaining_open_send` |
 
 ## 停机和口令
@@ -196,6 +207,8 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 连续失败满 3 天放弃并告警一次；两次尝试隔了满 3 天（电脑合上）时重新计时 | `test_scan.CursorTest.test_abandon_after_three_days_of_failures`、`test_redteam.AbandonNeedsThreeDaysOfFailures.test_two_failures_across_a_weekend_do_not_abandon` |
 | 飞书身份失效：停止派工人，通知一次，不计入放弃天数 | `test_e2e.Live.test_lark_auth_expired_stops_dispatch_and_alerts_once`、`test_scan.CursorTest.test_auth_failure_stops_round_and_does_not_count_toward_abandon`、`test_outbox.Deliver.test_auth_failure_is_failed_and_marks_lark_unavailable` |
 | 机器人、系统、已删消息忽略；本人发言只登记时间 | `test_scan.ClassifyTest.test_bot_system_deleted_ignored_and_non_text_marked_other`、`test_scan.ClassifyTest.test_owner_message_recorded_as_activity_not_message`、`test_scan.OutsideWhitelistTest.test_bot_chat_is_never_scanned_as_other` |
+| 配置的旁听群按间隔读，最新 3 条逐条转告、其余合并计数，不进消息表、不搜索、不发言；重叠重读不重复，移除配置清理记录，刚配上时只往回看一小段，更早的不转告 | `test_watch_groups.WatchGroupsTest.test_watch_not_reread_before_interval`、`test_watch_groups.WatchGroupsTest.test_watch_forwards_three_latest_and_summary_without_storage`、`test_watch_groups.WatchGroupsTest.test_watch_works_with_groups_ignore_and_never_searches`、`test_watch_groups.WatchGroupsTest.test_watch_leaves_at_me_search_alone`、`test_watch_groups.WatchGroupsTest.test_watch_two_bursts_same_remainder_both_reported`、`test_watch_groups.WatchGroupsTest.test_watch_overlap_reread_does_not_recount`、`test_watch_groups.WatchGroupsTest.test_watch_removed_group_clears_seen_meta`、`test_watch_groups.WatchGroupsTest.test_watch_first_read_does_not_replay_history` |
+| 旁听遇到身份失效停止后续群；发送闸门拒绝旁听群；读通过的旁听群失败满 3 天，通知带群名；配置拒绝超过上限、重复和重叠；状态显示旁听群数；读到页数上限但没有跳过整分钟时不误报；取群名失败时保留原名，一小时后再试；去重记录读不出来时照常扫描 | `test_watch_groups.WatchGroupsTest.test_watch_stops_after_auth_error`、`test_watch_groups.WatchGroupsTest.test_watch_group_can_never_be_replied_to`、`test_watch_groups.WatchGroupsTest.test_watch_abandon_notice_uses_group_name`、`test_watch_groups.WatchGroupsTest.test_watch_config_rejects_limit_and_overlap`、`test_watch_groups.WatchGroupsTest.test_status_line_mentions_count_only_when_configured`、`test_watch_groups.WatchGroupsTest.test_watch_partial_next_minute_is_not_reported_as_skipped`、`test_watch_groups.WatchGroupsTest.test_watch_name_kept_when_lookup_fails`、`test_watch_groups.WatchGroupsTest.test_watch_unreadable_seen_record_does_not_stop_scan` |
 
 ## 通知
 
@@ -208,6 +221,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 安静时段攒成摘要，结束后发一条（按配置时区，可跨午夜） | `test_notify.NotifyTest.test_quiet_hours_digest_then_one_message`、`test_owner.WaitAndQuietTest.test_quiet_hours_across_midnight_in_configured_timezone` |
 | 先等机主 `wait_for_owner_s` 秒 | `test_owner.WaitAndQuietTest.test_wait_over_boundary` |
 | 私信连续失败 3 次用本机通知兜底（osascript、notify-send、ALERT 文件） | `test_notify.NotifyTest.test_backoff_then_local_fallback_after_three_failures`、`test_notify.NotifyTest.test_success_resets_fail_streak`、`test_notify.NotifyTest.test_local_fallback_osascript_passes_text_as_argument`、`test_notify.NotifyTest.test_local_fallback_notify_send_failure_writes_alert_file`、`test_notify.NotifyTest.test_local_fallback_without_state_db` |
+| 登录临期按配置提前提醒一次，24 小时内不重复查；边界、失败后一小时重试、过期和续上措辞、剩余天数向上取整、未知到期与关闭选项均按规则处理 | `test_login_warn.LoginWarnTest.test_warns_once_and_reuses_success_for_24_hours`、`test_login_warn.LoginWarnTest.test_boundary_and_recovery`、`test_login_warn.LoginWarnTest.test_failure_retries_after_one_hour`、`test_login_warn.LoginWarnTest.test_expired_and_renewed_wording`、`test_login_warn.LoginWarnTest.test_unknown_expiry_and_disabled_do_not_call_alert`、`test_login_warn.LoginWarnTest.test_remaining_days_wording` |
 
 ## 本地状态
 
@@ -227,6 +241,8 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | `examples/standin.ini` 能解析，列出全部键，只用整行注释 | `test_config.ExampleFileTest.test_example_ini_parses_and_lists_every_key`、`test_config.ExampleFileTest.test_example_uses_only_full_line_comments`、`test_cli.Init.test_example_ini_parses` |
 | 未知节或键报错并给出行号；行内注释不认 | `test_config.ParseTest.test_unknown_section_reports_line`、`test_config.ParseTest.test_unknown_key_reports_line`、`test_config.ParseTest.test_inline_comment_is_part_of_value`、`test_config.ParseTest.test_default_section_is_not_special` |
 | 取值检查、时段格式、默认值 | `test_config.ParseTest.test_bad_values`、`test_config.ParseTest.test_hours`、`test_config.ParseTest.test_defaults`、`test_config.ParseTest.test_lists_and_multiline` |
+| `watch_groups` 默认空，最多 10 个，拒绝重复、重叠和超过上限 | `test_watch_groups.WatchGroupsTest.test_watch_config_rejects_limit_and_overlap` |
+| `login_warn_days` 默认 3，取值 0 到 30，0 关闭 | `test_login_warn.LoginWarnTest.test_config_default_and_range` |
 | `lark_cmd` 可以是多个词 | `test_config.ParseTest.test_lark_cmd_multiword` |
 | `runtime = command` 必须写 command | `test_config.RefuseToStartTest.test_command_runtime_needs_command` |
 | `allow` 只改那一行，其余注释保留 | `test_config.FileHelpersTest.test_update_key_keeps_comments` |
@@ -239,6 +255,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | `init` 读 open_id、认出机器人私聊、写配置（600）、建库；可全靠参数跑完 | `test_cli.Init.test_init_non_interactive` |
 | 没登录时 `init` 给出 `auth login` 修法，不写配置 | `test_cli.Init.test_init_without_login_says_how_to_fix` |
 | `chats`（带表头，`--all` 列更多）、按名字 `allow`、`deny`；重名报错 | `test_cli.Commands.test_allow_by_name_deny_and_ambiguous`、`test_cli.Commands.test_chats_header_and_all` |
+| `chats --groups` 列最近活跃群，并标出已配置旁听群 | `test_cli.Commands.test_chats_groups_lists_groups_with_watch_mark` |
 | `allow` 拒绝机器人私聊、群和列表里找不到的 chat_id | `test_cli.Commands.test_allow_refuses_bot_chat_group_and_typo` |
 | 机器人私聊有多个（含审批、日历这类系统机器人）时，`init` 按 `auth status` 里应用机器人的 openId 认出自己的那个；拿不到 openId 且私聊列表读全了才按应用名认，输出里说明按什么认出；都认不出才列候选、提示先给应用机器人发一句话或用 `--bot-chat` 指定 | `test_cli.Init.test_init_picks_own_bot_among_system_bots_by_open_id`、`test_cli.Init.test_init_falls_back_to_app_name`、`test_cli.Init.test_init_with_known_open_id_does_not_fall_back_to_app_name`、`test_redteam.BotChatPick.test_name_fallback_does_not_pick_another_apps_bot`、`test_redteam.BotChatPick.test_incomplete_chat_list_does_not_fall_back_to_name`、`test_cli.Init.test_init_with_two_bot_chats_needs_bot_chat_flag` |
 | 机器人私聊的对象不是自己的应用机器人：doctor 给 ✘；tick 停机（写 STOP）并私信机主，不再代发；对上时不停机，应用机器人的 openId 记在库里、不每轮多查 | `test_redteam.WrongBotChatConsequences.test_doctor_flags_bot_chat_that_is_not_the_app_bot`、`test_redteam.WrongBotChatConsequences.test_stop_sent_to_own_bot_is_honoured`、`test_cli.Commands.test_round_checks_bot_chat_peer_once_and_keeps_running` |

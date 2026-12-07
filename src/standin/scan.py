@@ -7,7 +7,7 @@
 游标 from_ts 存「下次从哪一刻开始读」，重叠已算在里面；分页读到上限时不能再往回重叠，否则一分钟消息特别多时永远前进不了。
 """
 
-import datetime, os, re, unicodedata
+import datetime, json, os, re, unicodedata
 
 from standin import clock as clockmod, lark as larkmod, notify, owner, store
 
@@ -19,7 +19,8 @@ SMALL_MAX, PREVIEW = 8, 40
 SMALLTALK_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "smalltalk.txt")
 _T = {"lookback": "「%s」落后超过 24 小时，更早的消息不会自动处理，请自己在飞书里看一眼。", "minute": "「%s」在 %s 那一分钟里消息太多，读不完，跳过了这一分钟。",
       "abandon": "「%s」连续读失败满 3 天，已停止读取：%s", "at_more": "@我 的消息一轮读不完，较早的部分没有转告。", "auth": "飞书用户身份不可用：%s",
-      "at": "%s在%s里 @了你：%s", "other": "%s找你：%s", "attach": "[附件]"}
+      "at": "%s在%s里 @了你：%s", "other": "%s找你：%s", "watch": "群「%s」里 %s：%s",
+      "watch_more": "群「%s」另有 %d 条新消息没有逐条转告", "attach": "[附件]"}
 _WORDS = {}
 
 def scan(db, cfg, lark, clock):
@@ -37,6 +38,16 @@ def scan(db, cfg, lark, clock):
             _scan_chat(db, cfg, lark, now, cid, cid in allow, res, notes)
     if cfg.reply.groups == "notify" and due and "auth" not in res["errors"].values():
         _scan_at_me(db, cfg, lark, now, res, notes)
+    if due and cfg.reply.watch_groups and "auth" not in res["errors"].values():
+        for cid in cfg.reply.watch_groups:
+            _scan_watch_group(db, cfg, lark, now, cid, res, notes)
+            if "auth" in res["errors"].values():
+                break
+    configured = set(cfg.reply.watch_groups)
+    for row in db.execute("SELECT k FROM meta WHERE k GLOB 'watch_seen:*'").fetchall():
+        if row[0][len("watch_seen:"):] not in configured:
+            with store.tx(db):
+                db.execute("DELETE FROM meta WHERE k = ?", (row[0],))
     # 私聊列表没读到时白名单外私聊一个都没读：不记成读过，下一轮再试，不白等一整个间隔
     res["others_read"] = due and (listed is not None or cfg.reply.others != "notify") and "auth" not in res["errors"].values()
     if res["others_read"]:
@@ -46,12 +57,13 @@ def scan(db, cfg, lark, clock):
 
 def others_line(db, cfg, now, read=None):
     """一行说明白名单外私聊和群里 @我 什么时候读（status、tick --verbose 用）；read 是这一轮读没读。"""
-    if cfg.reply.others == "ignore" and cfg.reply.groups == "ignore":
+    if cfg.reply.others == "ignore" and cfg.reply.groups == "ignore" and not cfg.reply.watch_groups:
         return "白名单外私聊和群里 @我：不读（others、groups 都是 ignore）"
     nxt = float(store.get_meta(db, "others_read_at", 0) or 0) + cfg.reply.others_interval_s
     when = datetime.datetime.fromtimestamp(nxt, clockmod.tz(cfg.standin.timezone)).strftime("%m-%d %H:%M:%S")
-    return "白名单外私聊和群里 @我：%s每 %d 秒读一次，%s" % ({True: "本轮读了；", False: "本轮没读；"}.get(read, ""),
-                                                  cfg.reply.others_interval_s, "下一轮就读" if nxt <= now else "下次在 %s 之后" % when)
+    suffix = "；旁听 %d 个群" % len(cfg.reply.watch_groups) if cfg.reply.watch_groups else ""
+    return "白名单外私聊和群里 @我：%s每 %d 秒读一次，%s%s" % ({True: "本轮读了；", False: "本轮没读；"}.get(read, ""),
+                                                  cfg.reply.others_interval_s, "下一轮就读" if nxt <= now else "下次在 %s 之后" % when, suffix)
 
 def is_small_talk(cfg, text):
     """不超过 8 个字、整条都由小词表里的词或表情组成就返回 True。问号不当标点去掉，「好？」照常交给工人。"""
@@ -117,6 +129,62 @@ def _scan_chat(db, cfg, lark, now, cid, allowed, res, notes):
             _truncated(cfg, res, notes, source, "minute:%d" % skip, "minute", source, larkmod.iso(skip))
             _ok_cursor(db, source, skip + 60, now)
 
+def _scan_watch_group(db, cfg, lark, now, cid, res, notes):
+    source = "chat:" + cid
+    got = _read(db, cfg, source, now, res, notes,
+                lambda s: lark.read_chat(cid, s, max_pages=MAX_PAGES), True)
+    if got is None:
+        return
+    start, msgs, complete = got
+    _watch_group_name(db, lark, cid, now)
+    shown = [m for m in msgs if m.get("message_id") and not _ignorable(cfg, m)]
+    shown.sort(key=lambda m: (larkmod.parse_time(m.get("create_time")) or 0,
+                              larkmod.position(m) or 0), reverse=True)
+    last = max([larkmod.parse_time(m.get("create_time")) or 0 for m in msgs] or [0])
+    skipped = not complete and last - last % 60 <= start - start % 60  # 一分钟里的消息就占满了页数，只能跳过这一分钟
+    if complete:
+        next_from = now - OVERLAP_S
+    elif not skipped:
+        next_from = last - last % 60
+    else:
+        next_from = start - start % 60 + 60
+    try:
+        old_seen = set(json.loads(store.get_meta(db, "watch_seen:" + cid, "[]") or "[]"))
+    except (ValueError, TypeError):  # 记录读不出来：当成都没看过，不让一条坏记录停掉整轮扫描
+        old_seen = set()
+    fresh = [m for m in shown if m.get("message_id") not in old_seen]
+    keep = [m["message_id"] for m in shown
+            if (larkmod.parse_time(m.get("create_time")) or now) >= next_from - 60][:500]
+    with store.tx(db):
+        row = db.execute("SELECT name FROM chats WHERE chat_id = ?", (cid,)).fetchone()
+        name = row["name"] if row else "群 …" + cid[-6:]
+        for m in fresh[:3]:
+            _forward(cfg, notes, "group_at", "watch", cid, m, name, key_tag="at")
+        if len(fresh) > 3:
+            notes.append(("group_at", "watch:%s:more:%s" % (cid, fresh[0]["message_id"]),
+                          _T["watch_more"] % (name, len(fresh) - 3)))
+        if keep or store.get_meta(db, "watch_seen:" + cid) is not None:
+            store.set_meta(db, "watch_seen:" + cid, json.dumps(keep, ensure_ascii=False))
+        if last:
+            db.execute("UPDATE chats SET last_active = max(coalesce(last_active, 0), ?) WHERE chat_id = ?", (last, cid))
+        _ok_cursor(db, source, next_from, now)
+        if skipped:
+            skip = start - start % 60
+            _truncated(cfg, res, notes, source, "minute:%d" % skip, "minute", name, larkmod.iso(skip))
+
+def _watch_group_name(db, lark, cid, now):
+    row = db.execute("SELECT name, updated_at FROM chats WHERE chat_id = ?", (cid,)).fetchone()
+    if row and row["name"] and row["updated_at"] and now - row["updated_at"] < 86400:
+        return
+    r = lark.chat_info(cid)
+    name = r.data.get("name") if r.ok else None
+    stamp = now if name else now - 86400 + 3600  # 取不到群名：一小时后再试，不等满一天
+    name = name or (row["name"] if row and row["name"] else "群 …" + cid[-6:])  # 已有的名字留着，不拿占位名盖掉
+    with store.tx(db):
+        db.execute("INSERT INTO chats(chat_id, name, kind, peer_id, updated_at) VALUES(?, ?, 'group', '', ?) "
+                   "ON CONFLICT(chat_id) DO UPDATE SET name=excluded.name, kind='group', updated_at=excluded.updated_at",
+                   (cid, name, stamp))
+
 def _scan_at_me(db, cfg, lark, now, res, notes):
     got = _read(db, cfg, "at_me", now, res, notes,
                 lambda s: larkmod.paginate(lambda tok: lark.search_at_me(s, page_token=tok), "messages", MAX_PAGES))
@@ -156,13 +224,15 @@ def _take(db, cfg, cid, m, ts, now, res):
          "small_talk" if status == "skipped" else None, now, now, larkmod.position(m)))
     res["new"] += int(cur.rowcount == 1 and status == "new")
 
-def _forward(cfg, notes, kind, tag, cid, m, where=None):
+def _forward(cfg, notes, kind, tag, cid, m, where=None, key_tag=None):
     """白名单外私聊、群里 @我（where 是群名）：只转告机主「谁：前 40 字」，不入库、不起模型。"""
     t = _T
     body = " ".join(larkmod.message_text(m).split()) if larkmod.is_text(m) else None
     body = t["attach"] if body is None else body[:PREVIEW] + ("…" if len(body) > PREVIEW else "")
     who = (m.get("sender") if isinstance(m.get("sender"), dict) else {}).get("name") or larkmod.sender_id(m) or "?"
-    notes.append((kind, "%s:%s:%s" % (tag, cid, m["message_id"]), t[tag] % ((who, where, body) if where else (who, body))))
+    key_tag = key_tag or tag
+    text = t[tag] % ((where, who, body) if tag == "watch" else ((who, where, body) if where else (who, body)))
+    notes.append((kind, "%s:%s:%s" % (key_tag, cid, m["message_id"]), text))
 
 def _ignorable(cfg, m, mine=True):  # 已删、机器人或系统消息；mine 为真时机主自己发的也算
     return (bool(m.get("deleted")) or larkmod.sender_type(m) == "app" or m.get("msg_type") == "system"
@@ -213,4 +283,9 @@ def _fail(db, cfg, source, now, r, res):
                "updated_at = excluded.updated_at", (source, t0, int(gone), reason, now))
     if gone:
         res["abandoned"].append(source)
-        notify.alert(db, now, "source_abandoned:" + source, True, t["abandon"] % (source, reason))
+        label = source
+        if source.startswith("chat:"):
+            row = db.execute("SELECT name, kind FROM chats WHERE chat_id = ?", (source[5:],)).fetchone()
+            if row and row["kind"] == "group":
+                label = row["name"] or "群 …" + source[-6:]
+        notify.alert(db, now, "source_abandoned:" + source, True, t["abandon"] % (label, reason))

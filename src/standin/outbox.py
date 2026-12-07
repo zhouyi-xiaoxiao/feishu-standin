@@ -14,7 +14,31 @@ OPEN_STATES = ("pending", "unknown", "sent_unverified")  # 每轮要对账的
 CRASH_POINTS = ("after_intent", "after_call", "before_record")
 WINDOW_BEFORE_S, WINDOW_AFTER_S = 180, 900  # 对账读窗口：意图前 3 分钟（时间只到分钟，再留两分钟时钟偏差）到后 15 分钟
 SECOND_READ_GAP_S, PARTIAL_NOTIFY_S, APPROVAL_TTL_S = 600, 7200, 86400  # 两次完整读至少隔 600 秒才判 not_found
+RECON_MAX_PER_ROUND = 5
+RECON_BACKOFF_S = (60, 120, 240, 480, 900)
 NOT_FOUND_NOTE = "可能已延迟送达，先在飞书里看一眼再决定"
+
+def _recon_meta_key(kind, oid):
+    return "recon_%s:%s" % (kind, oid)
+
+def _clear_recon_meta(db, oid):
+    db.execute("DELETE FROM meta WHERE k IN (?, ?)", (_recon_meta_key("partial_count", oid),
+                                                       _recon_meta_key("next_at", oid)))
+
+def _partial_meta(db, oid):
+    count = int(store.get_meta(db, _recon_meta_key("partial_count", oid), 0) or 0)
+    next_at = store.get_meta(db, _recon_meta_key("next_at", oid))
+    return count, float(next_at) if next_at is not None else None
+
+
+def _lock_2h(db, row, since, now, notes):
+    """读不全满 2 小时提醒一次，按第一次读不全计时；真正去读、退避跳过、排队没排上都要查。"""
+    if since is None or now - since < PARTIAL_NOTIFY_S or row["notified_at"] is not None:
+        return
+    db.execute("UPDATE outbox SET notified_at = ? WHERE id = ?", (now, row["id"]))
+    notes.append(("lock_2h", "lock_2h:%d" % row["id"], "会话「%s」有一条发送 2 小时还对不上账（读不全）。在飞书里看一眼后运行 ./standin unlock "
+                  "%s --sent 或 ./standin unlock %s --not-sent" % (_name(db, row["chat_id"]), row["chat_id"], row["chat_id"]), False))
+
 
 class CrashForTest(BaseException):
     """STANDIN_TEST_CRASH_AT 注入的崩溃。继承 BaseException，免得被普通 except 吞掉。"""
@@ -140,10 +164,36 @@ def _relock(db, chat_id, now):
                "WHERE chat_id = ? AND state IN (%s) ORDER BY id LIMIT 1" % _q(len(OPEN_STATES) + 1),
                (now, chat_id) + OPEN_STATES + ("duplicate",))
 
+
+def _skip(db, row, count, now, skipped, why):
+    """这一轮不读的记录。正卡在读不全上的（count > 0）照样查 2 小时提醒；读全过、只是没排上的不查。"""
+    if count and row["partial_since"] is not None and now - row["partial_since"] >= PARTIAL_NOTIFY_S and row["notified_at"] is None:
+        with _tx(db, now) as notes:
+            _lock_2h(db, row, row["partial_since"], now, notes)
+    skipped.append((row["id"], None, why))
+
 def reconcile(db, cfg, lark, clock):
     """对账：处理 OPEN_STATES 的记录（每轮开头）。返回事件列表 [(outbox_id, 新状态或 None, 说明)]。"""
-    return [_reconcile_one(db, cfg, lark, clock, row) for row in db.execute(
-        "SELECT * FROM outbox WHERE state IN (%s) ORDER BY id" % _q(len(OPEN_STATES)), OPEN_STATES).fetchall()]
+    rows = db.execute("SELECT * FROM outbox WHERE state IN (%s) ORDER BY id" % _q(len(OPEN_STATES)), OPEN_STATES).fetchall()
+    now = clock.now()
+    with store.tx(db):
+        for row in rows:
+            if row["state"] == "pending":
+                db.execute("INSERT OR IGNORE INTO chat_locks(chat_id, outbox_id, since, reason) VALUES(?,?,?,'pending')",
+                           (row["chat_id"], row["id"], now))
+    fresh, due, skipped = [], [], []  # fresh：一次都没读过的；due：读全过还在等窗口的、退避到点的，按等了多久排
+    for row in rows:
+        count, next_at = _partial_meta(db, row["id"])
+        if count == 0 and row["last_full_read_at"] is None:
+            fresh.append((row["id"], row, count))
+        elif count and next_at is not None and next_at > now:
+            _skip(db, row, count, now, skipped, "backoff")
+        else:
+            due.append((next_at if count and next_at is not None else row["last_full_read_at"] or now, row, count))
+    selected = sorted(fresh, key=lambda x: x[0]) + sorted(due, key=lambda x: (x[0], x[1]["id"]))
+    for _, row, count in selected[RECON_MAX_PER_ROUND:]:
+        _skip(db, row, count, now, skipped, "deferred")
+    return [_reconcile_one(db, cfg, lark, clock, row) for _, row, _n in selected[:RECON_MAX_PER_ROUND]] + skipped
 
 def _reconcile_one(db, cfg, lark, clock, row):
     now, oid, chat = clock.now(), row["id"], row["chat_id"]
@@ -154,13 +204,16 @@ def _reconcile_one(db, cfg, lark, clock, row):
     msgs, complete, _ = lark.read_chat(chat, row["created_at"] - WINDOW_BEFORE_S, row["created_at"] + WINDOW_AFTER_S)
     if not complete:
         since = row["partial_since"] if row["partial_since"] is not None else now
+        count, _ = _partial_meta(db, oid)
+        delay = RECON_BACKOFF_S[min(count, len(RECON_BACKOFF_S) - 1)]
         with _tx(db, now) as notes:
             db.execute("UPDATE outbox SET partial_since = ? WHERE id = ?", (since, oid))
-            if now - since >= PARTIAL_NOTIFY_S and row["notified_at"] is None:
-                db.execute("UPDATE outbox SET notified_at = ? WHERE id = ?", (now, oid))
-                notes.append(("lock_2h", "lock_2h:%d" % oid, "会话「%s」有一条发送 2 小时还对不上账（读不全）。在飞书里看一眼后运行 ./standin unlock "
-                              "%s --sent 或 ./standin unlock %s --not-sent" % (_name(db, chat), chat, chat), False))
+            store.set_meta(db, _recon_meta_key("partial_count", oid), count + 1)
+            store.set_meta(db, _recon_meta_key("next_at", oid), now + delay)
+            _lock_2h(db, row, since, now, notes)
         return _done(cfg, now, oid, None, "partial")
+    with store.tx(db):
+        _clear_recon_meta(db, oid)
     found = _found(db, cfg, row, msgs)
     if db.execute("SELECT state FROM outbox WHERE id = ?", (oid,)).fetchone()[0] != row["state"]:  # 读时被人工定论了
         return _done(cfg, now, oid, None, "changed")
@@ -191,7 +244,8 @@ def _reconcile_one(db, cfg, lark, clock, row):
         return _done(cfg, now, oid, "not_found", "two_full_reads")
     with store.tx(db):
         db.execute("UPDATE outbox SET full_reads = full_reads + 1, last_full_read_at = ?, updated_at = ?, "
-                   "first_full_read_at = COALESCE(first_full_read_at, ?) WHERE id = ?", (now, now, now, oid))
+                   "partial_since = NULL, first_full_read_at = COALESCE(first_full_read_at, ?) WHERE id = ?",
+                   (now, now, now, oid))  # 读全了：读不全的 2 小时从下一次读不全重新算
     return _done(cfg, now, oid, None, "not_seen_yet")
 
 def _found(db, cfg, row, msgs):
@@ -234,6 +288,7 @@ def unlock(db, cfg, clock, chat_id, sent):
         row = db.execute("SELECT * FROM outbox WHERE id = ?", (lock["outbox_id"],)).fetchone()
         db.execute("UPDATE outbox SET state = ?, updated_at = ? WHERE id = ?",
                    ("resolved_sent" if sent else "resolved_not_sent", now, row["id"]))
+        _clear_recon_meta(db, row["id"])
         if not sent:
             _release(db, row, now, "status = 'new', attempts = 0, next_try_at = 0")
         _relock(db, chat_id, now)

@@ -4,7 +4,7 @@
 import unittest
 
 from sendkit import SendCase
-from standin import outbox
+from standin import outbox, store
 
 PREFIX = "我是小周的 AI 助手，先替小周回一下："
 TEXT = PREFIX + "收到，我晚点看"
@@ -149,11 +149,210 @@ class Reconcile(SendCase):
         self.assertEqual(self.outbox_row(oid)["state"], "unknown")
         self.assertEqual(len(self.sends()), 1)
 
+    def test_full_read_restarts_two_hour_clock(self):
+        mid, oid = self.unknown("send_timeout_not_persisted")
+        self.world.set_fault_for("list_error_for", self.aming, 1)
+        self.assertEqual(self.rec(), [(oid, None, "partial")])
+        self.advance(60)
+        self.assertEqual(self.rec(), [(oid, None, "not_seen_yet")])  # 读全了，还没到判定窗口
+        self.assertIsNone(self.outbox_row(oid)["partial_since"])
+        self.advance(7200)
+        self.world.set_fault_for("list_error_for", self.aming, 1)
+        self.assertEqual(self.rec(), [(oid, None, "partial")])  # 隔了 2 小时才又读失败一次
+        self.assertEqual(self.notices("lock_2h"), [])
+
     def test_read_error_counts_as_partial(self):
         mid, oid = self.unknown("send_timeout_but_persisted")
         self.world.set_fault_for("list_error_for", self.aming, 1)
         self.assertEqual(self.rec(), [(oid, None, "partial")])
+        self.advance(60)
         self.assertEqual(self.rec(), [(oid, "sent", "found")])
+
+    def test_read_error_backs_off_like_partial(self):
+        mid, oid = self.unknown("send_timeout_but_persisted")
+        self.world.set_fault_for("list_error_for", self.aming, 1)
+        self.assertEqual(self.rec(), [(oid, None, "partial")])
+        self.assertEqual(self.rec(), [(oid, None, "backoff")])
+        self.advance(60)
+        self.assertEqual(self.rec(), [(oid, "sent", "found")])
+
+    def test_partial_backoff_sequence_and_full_read_clears_it(self):
+        mid, oid = self.unknown("send_timeout_but_persisted")
+        self.world.set_fault("list_partial")
+        delays = (60, 120, 240, 480, 900, 900)
+        for delay in delays:
+            self.assertEqual(self.rec(), [(oid, None, "partial")])
+            nxt = float(store.get_meta(self.db, "recon_next_at:%s" % oid))
+            self.assertEqual(nxt - self.clock.now(), delay)
+            if delay == 60:
+                before = len([c for c in self.world.calls() if c.get("sub") == "im +chat-messages-list"])
+                self.assertEqual(self.rec(), [(oid, None, "backoff")])
+                after = len([c for c in self.world.calls() if c.get("sub") == "im +chat-messages-list"])
+                self.assertEqual(after, before)
+            self.advance(delay)
+        self.world.clear_faults()
+        self.assertEqual(self.rec(), [(oid, "sent", "found")])
+        self.assertIsNone(store.get_meta(self.db, "recon_partial_count:%s" % oid))
+        self.assertIsNone(store.get_meta(self.db, "recon_next_at:%s" % oid))
+
+    def test_budget_reads_five_and_rotates(self):
+        rows = []
+        for i in range(6):
+            chat = "oc_fake_chat_%d" % i
+            self.world.add_p2p("ou_fake_peer_%d" % i, "阿明%d" % i, chat)
+            self.add_chat(chat, "阿明%d" % i)
+            mid = self.incoming("在吗%d" % i, chat_id=chat)
+            self.world.set_fault("send_timeout_not_persisted", 1)
+            rows.append(outbox.deliver(self.db, self.cfg, self.lk, self.clock, chat, mid, [], PREFIX + str(i))[1])
+        result = self.rec()
+        self.assertEqual(len(result), 6)
+        self.assertEqual(result[-1][2], "deferred")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM chat_locks").fetchone()[0], 6)
+        self.assertEqual(sum(x[2] == "not_seen_yet" for x in result), 5)
+        result = self.rec()
+        self.assertEqual(result[0][0], rows[-1])
+        self.assertEqual(result[-1][2], "deferred")
+
+    def test_all_pending_locked_even_beyond_budget(self):
+        rows = []
+        for i in range(6):
+            chat = "oc_pending_%d" % i
+            self.world.add_p2p("ou_pending_%d" % i, "阿明%d" % i, chat)
+            self.add_chat(chat, "阿明%d" % i)
+            mid = self.incoming("待处理%d" % i, chat_id=chat)
+            self.world.set_fault("send_timeout_not_persisted", 1)
+            rows.append(outbox.deliver(self.db, self.cfg, self.lk, self.clock, chat, mid, [], PREFIX + str(i))[1])
+        self.db.execute("UPDATE outbox SET state = 'pending'")
+        self.db.execute("DELETE FROM chat_locks")
+        self.rec()
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM chat_locks").fetchone()[0], 6)
+
+    def test_stuck_partial_does_not_starve_new(self):
+        old = []
+        for i in range(5):
+            mid, oid = self.unknown("send_timeout_but_persisted", PREFIX + "旧%d" % i)
+            old.append(oid)
+        self.world.set_fault("list_partial")
+        self.assertEqual(len(self.rec()), 5)
+        self.advance(900)
+        new_mid, new_oid = self.unknown("send_timeout_but_persisted", PREFIX + "新")
+        got = {x[0]: x[2] for x in self.rec()}
+        self.assertNotIn(got[new_oid], ("deferred", "backoff"))  # 新记录这一轮真的被读了
+        self.assertEqual([got[o] for o in old].count("deferred"), 1)  # 让位的是一条旧记录
+
+    def test_two_hour_notice_fires_during_backoff_once(self):
+        mid, oid = self.unknown("send_timeout_but_persisted")
+        self.world.set_fault("list_partial")
+        self.assertEqual(self.rec()[0][2], "partial")
+        self.advance(7190)
+        self.assertEqual(self.rec(), [(oid, None, "partial")])
+        self.assertEqual(len(self.notices("lock_2h")), 0)
+        self.advance(10)
+        self.assertEqual(self.rec(), [(oid, None, "backoff")])
+        self.assertEqual(len(self.notices("lock_2h")), 1)
+        self.assertEqual(self.rec(), [(oid, None, "backoff")])
+        self.assertEqual(len(self.notices("lock_2h")), 1)
+
+    def test_two_hour_notice_fires_for_deferred_once(self):
+        rows = []
+        for i in range(6):
+            chat = "oc_deferred_%d" % i
+            self.world.add_p2p("ou_deferred_%d" % i, "阿明%d" % i, chat)
+            self.add_chat(chat, "阿明%d" % i)
+            mid = self.incoming("排队%d" % i, chat_id=chat)
+            self.world.set_fault("send_timeout_not_persisted", 1)
+            rows.append(outbox.deliver(self.db, self.cfg, self.lk, self.clock, chat, mid, [], PREFIX + str(i))[1])
+        old = self.clock.now() - 7200
+        self.db.execute("UPDATE outbox SET partial_since = ? WHERE id = ?", (old, rows[-1]))
+        store.set_meta(self.db, "recon_partial_count:%s" % rows[-1], 1)
+        store.set_meta(self.db, "recon_next_at:%s" % rows[-1], self.clock.now())
+        result = self.rec()
+        self.assertEqual(result[-1], (rows[-1], None, "deferred"))
+        self.assertEqual(len(self.notices("lock_2h")), 1)
+        self.assertEqual(self.rec()[-1], (rows[-1], None, "deferred"))
+        self.assertEqual(len(self.notices("lock_2h")), 1)
+
+    def test_read_but_waiting_does_not_starve_due(self):
+        rows = []
+        for i in range(6):
+            chat = "oc_waiting_%d" % i
+            self.world.add_p2p("ou_waiting_%d" % i, "阿明%d" % i, chat)
+            self.add_chat(chat, "阿明%d" % i)
+            mid = self.incoming("排队%d" % i, chat_id=chat)
+            self.world.set_fault("send_timeout_not_persisted", 1)
+            rows.append(outbox.deliver(self.db, self.cfg, self.lk, self.clock, chat, mid, [], PREFIX + str(i))[1])
+        store.set_meta(self.db, "recon_partial_count:%s" % rows[-1], 1)
+        store.set_meta(self.db, "recon_next_at:%s" % rows[-1], self.clock.now())
+        got = []
+        for _ in range(3):
+            result = self.rec()
+            got.append(next(x[2] for x in result if x[0] == rows[-1]))
+            self.advance(60)
+        self.assertTrue(any(x not in ("deferred", "backoff") for x in got), got)
+
+    def test_no_two_hour_notice_for_fully_read_deferred(self):
+        rows = []
+        for i in range(6):
+            chat = "oc_full_deferred_%d" % i
+            self.world.add_p2p("ou_full_deferred_%d" % i, "阿明%d" % i, chat)
+            self.add_chat(chat, "阿明%d" % i)
+            mid = self.incoming("排队%d" % i, chat_id=chat)
+            self.world.set_fault("send_timeout_not_persisted", 1)
+            rows.append(outbox.deliver(self.db, self.cfg, self.lk, self.clock, chat, mid, [], PREFIX + str(i))[1])
+        now = self.clock.now()
+        self.db.execute("UPDATE outbox SET partial_since = ?, last_full_read_at = ? WHERE id = ?",
+                        (now - 7200, now - 60, rows[-1]))
+        result = self.rec()
+        self.assertEqual(result[-1], (rows[-1], None, "deferred"))
+        self.assertEqual(self.notices("lock_2h"), [])
+
+    def test_recon_meta_cleared_on_every_ending(self):
+        for i, ending in enumerate(("sent", "duplicate", "not_found", "unlock_sent", "unlock_not_sent")):
+            chat = "oc_end_%d" % i
+            self.world.add_p2p("ou_end_%d" % i, "阿明%d" % i, chat)
+            self.add_chat(chat, "阿明%d" % i)
+            mid = self.incoming("结局%d" % i, chat_id=chat)
+            if ending == "not_found":
+                self.world.set_fault("send_timeout_not_persisted", 1)
+            else:
+                self.world.set_fault("send_timeout_but_persisted", 1)
+            _, oid = self.send(mid, PREFIX + str(i)) if chat == self.aming else outbox.deliver(self.db, self.cfg, self.lk, self.clock, chat, mid, [], PREFIX + str(i))
+            self.world.set_fault_for("list_partial", chat, 1)
+            self.world.set_fault("list_partial")
+            self.rec()
+            self.world.clear_faults()
+            if ending == "sent":
+                self.advance(60)
+                self.rec()
+            elif ending == "duplicate":
+                self.advance(60)
+                self.owner_says(PREFIX + str(i), chat)
+                self.rec()
+            elif ending == "not_found":
+                self.advance(60)
+                self.rec()
+                self.advance(1000)
+                self.rec()
+            else:
+                outbox.unlock(self.db, self.cfg, self.clock, chat, sent=ending == "unlock_sent")
+            self.assertEqual(self.db.execute("SELECT COUNT(*) FROM meta WHERE k LIKE 'recon_%'").fetchone()[0], 0)
+
+    def test_old_db_without_recon_meta_reads_at_once(self):
+        mid, oid = self.unknown("send_timeout_but_persisted")
+        self.world.set_fault("list_partial")
+        self.assertEqual(self.rec(), [(oid, None, "partial")])
+        self.db.execute("DELETE FROM meta WHERE k LIKE 'recon_%'")
+        self.world.clear_faults()
+        self.assertEqual(self.rec(), [(oid, "sent", "found")])
+
+    def test_healthy_rounds_unchanged(self):
+        for i in range(3):
+            mid = self.incoming("健康%d" % i)
+            self.world.set_fault("send_timeout_not_persisted", 1)
+            self.send(mid, PREFIX + str(i))
+        self.assertEqual(len(self.rec()), 3)
+        self.assertEqual(len([c for c in self.world.calls() if c.get("sub") == "im +chat-messages-list"]), 3)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM meta WHERE k LIKE 'recon_%'").fetchone()[0], 0)
 
     # ---- 人工 unlock ----
 

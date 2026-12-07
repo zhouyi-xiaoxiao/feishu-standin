@@ -58,7 +58,7 @@ def _parser():
         i.add_argument("--" + k)
     i.add_argument("--yes", action="store_true", help="不问，缺的用默认值")
     i.add_argument("--no-bot", action="store_true", help="免机器人选项：不开机器人、不发版本，只用你本人的身份（全自动要配口令群）")
-    for name, hlp, flags in (("doctor", "自检", ("--deep", "--json", "--send-test")), ("chats", "列最近 50 个私聊（--all 最多 500 个）", ("--all",)),
+    for name, hlp, flags in (("doctor", "自检", ("--deep", "--json", "--send-test")), ("chats", "列最近 50 个私聊（--all 最多 500 个）；--groups 改列群", ("--all", "--groups")),
                              ("tick", "跑一轮", ("--verbose",)),
                              ("run", "前台循环：每 tick_interval_s 跑一轮，Ctrl-C 退出（给没有定时服务的环境用）", ("--verbose",)),
                              ("status", "状态", ()), ("update", "现在就查新版本并升级（--check 只查不动）", ("--check",)),
@@ -237,7 +237,21 @@ def _chats(cfg, pages):
         raise Refused("读不到私聊列表（%s）。\n修法：./standin doctor 看授权" % err.reason)
     return [c for c in out if isinstance(c, dict) and c.get("chat_id")]
 
+def _chat_groups(a, cfg):
+    """列最近活跃的群（--all 最多 500 个）：给 [reply] watch_groups 找 chat_id，已在旁听的打 ✓。"""
+    lk = Lark.from_config(cfg)
+    got, _, err = paginate(lambda tok: lk.list_p2p_chats(100, tok, "group"), "chats", 5 if a.all else 1)
+    if err is not None:
+        raise Refused("读不到群列表（%s）。\n修法：./standin doctor 看授权" % err.reason)
+    print("%-34s %-8s %s" % ("chat_id", "旁听", "名字"))
+    for c in got:
+        if isinstance(c, dict) and c.get("chat_id"):
+            print("%-34s %-8s %s" % (c["chat_id"], "✓" if c["chat_id"] in cfg.reply.watch_groups else "", c.get("name") or "?"))
+    return 0
+
 def cmd_chats(a, cfg, clock):
+    if a.groups:
+        return _chat_groups(a, cfg)
     print("%-34s %-8s %s" % ("chat_id", "白名单", "名字"))  # 名字放最后一列：中文宽度不齐也不影响对齐
     for c in _chats(cfg, 10 if a.all else 1):
         mark = "机器人" if c["chat_id"] == cfg.owner.bot_chat_id else ("✓" if c["chat_id"] in cfg.reply.allow else "")

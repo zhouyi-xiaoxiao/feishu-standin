@@ -8,7 +8,7 @@
 import contextlib, datetime, json, os, signal, sqlite3, sys, threading, time, traceback, types
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, clock as clockmod, config, gate, notify, outbox, owner, scan, store, update, worker
+from . import __version__, clock as clockmod, config, doctor, gate, notify, outbox, owner, scan, store, update, worker
 from .lark import Lark
 
 BACKOFF_S, RUNTIME_DOWN_S, CONTEXT_N, ERRORS_ALERT = 600, 1800, 20, 3  # ERRORS_ALERT：run 连续出错几轮提醒机主
@@ -124,6 +124,7 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
             stats["updated"] = True
             store.set_meta(db, "last_tick", clock.now())
             return 0
+        _login_warn(db, cfg, lark, clock)
         fresh, hold = _commands(db, cfg, lark, clock, say), _no_bot_live(db, cfg, clock, say)
         if owner.stopped(cfg):
             say("已停机（STOP）：不派工人、不发送")
@@ -160,6 +161,38 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
         return 0
     finally:
         db.close()
+
+def _login_warn(db, cfg, lark, clock):
+    """每天核对一次 refresh token；失败只在一小时后再试，避免每轮重复起命令行。"""
+    days = cfg.owner.login_warn_days
+    if not days:
+        return
+    now = clock.now()
+    checked = float(store.get_meta(db, "login_warn_checked_at", 0) or 0)
+    failed = float(store.get_meta(db, "login_warn_auth_failed_at", 0) or 0)
+    if now - checked < 86400 or now - failed < 3600:
+        return
+    r = lark.auth_status(verify=True)
+    if not r.ok:
+        store.set_meta(db, "login_warn_auth_failed_at", now)
+        return
+    store.set_meta(db, "login_warn_checked_at", now)
+    db.execute("DELETE FROM meta WHERE k = 'login_warn_auth_failed_at'")
+    app = doctor.identity(r.envelope, "bot").get("openId")
+    if app:
+        store.set_meta(db, "app_bot_id", app)
+    _usable, _refresh, exp = doctor.token_state(r.envelope, now)
+    if exp is None:
+        return
+    left, limit = exp - now, days * 86400
+    d = datetime.datetime.fromtimestamp(exp, clockmod.tz(cfg.standin.timezone))
+    when = "%d 月 %d 日 %02d:%02d" % (d.month, d.day, d.hour, d.minute)
+    login = lark.login(doctor.scopes_for(cfg, store.current_mode(db, cfg) != "dry-run"))
+    remain = "不到 1 天" if left < 86400 else " %d 天" % -(-left // 86400)  # 向上取整
+    text = ("飞书登录已续上，到 %s 到期" % when if left >= limit else  # 好的那句只在从快到期恢复时发一次
+            "飞书登录已在 %s 到期，现在读不了也发不了。重新登录：%s" % (when, login) if left <= 0 else
+            "飞书登录还有%s到期（%s），到期后读不了也发不了。重新登录：%s" % (remain, when, login))
+    notify.alert(db, now, "token_expiring", left < limit, text)
 
 def _set(db, ids, now, status, extra="", args=()):
     db.execute("UPDATE messages SET status = ?, updated_at = ?%s WHERE id IN (%s)" % (extra, outbox._q(len(ids))),

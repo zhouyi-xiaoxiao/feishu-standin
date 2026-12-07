@@ -20,9 +20,11 @@ SCHEMA = {
         "lark_timeout_s": ("int", "30", (1, 300)), "tick_interval_s": ("int", "60", (30, 3600)),
     },
     "owner": {"name": ("str", "", None), "open_id": ("str", "", None), "bot_chat_id": ("str", "", None),
+              "login_warn_days": ("int", "3", (0, 30)),
               "bot": ("bool", "on", None), "control_chat_id": ("str", "", None)},
     "reply": {
         "allow": ("list", "", None), "others": ("choice", "notify", _NI), "groups": ("choice", "notify", _NI),
+        "watch_groups": ("list", "", None),
         "disclose": ("choice", "always", ("always", "first", "off")), "disclose_off_ack": ("str", "", None),
         "disclose_text": ("str", "", None), "max_chars": ("int", "800", (20, 4000)),
         "per_chat_per_hour": ("int", "3", (1, 60)), "per_hour_total": ("int", "20", (1, 600)),
@@ -187,6 +189,11 @@ def _validate(cfg, lines):
     need(a.runtime != "command" or a.command, "runtime = command 时必须写 command", "agent", "runtime")
     bad = [n for n in a.env_passthrough if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)]
     need(not bad, "env_passthrough 里有不合法的环境变量名：%s" % " ".join(map(repr, bad)), "agent", "env_passthrough")
+    overlap = set(r.watch_groups) & (set(r.allow) | {x for x in (cfg.owner.bot_chat_id, cfg.owner.control_chat_id) if x})
+    dup = next((x for x in r.watch_groups if r.watch_groups.count(x) > 1), None)
+    need(len(r.watch_groups) <= 10, "watch_groups 最多 10 个，当前 %d 个" % len(r.watch_groups), "reply", "watch_groups")
+    need(not dup, "watch_groups 有重复：%s" % dup, "reply", "watch_groups")
+    need(not overlap, "watch_groups 与其他会话重复：%s" % ", ".join(sorted(overlap)), "reply", "watch_groups")
 
 def knowledge_dir_problem(path, state_dir):
     """返回知识目录太宽的原因，空串表示没问题；都按解析符号链接后的真实路径比。"""

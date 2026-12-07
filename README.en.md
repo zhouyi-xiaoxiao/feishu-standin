@@ -18,6 +18,7 @@ Version 0.2.2. Python 3.9+, standard library only, no install step. macOS and Li
 
 - **The agent only returns JSON; there is one way out.** Only `standin tick` sends messages, and every message goes through the gate. The `claude` and `codex` presets give the agent no send command (Claude Code also gets no shell and no file-writing tools). With `runtime = command` you plug in your own program; it runs under your account, and what it can do is your responsibility (`examples/agent_http.py` only makes HTTP requests).
 - **Allowlisted one-to-one chats only.** Other private chats and group @mentions only produce a note to you ("who, and what they said"); no agent is started. They are read every 5 minutes by default (`[reply] others_interval_s = 300`; 0 reads them every round); allowlisted chats and the bot chat (without a bot: the command group) are read every round.
+- **Watched groups only forward notices.** Configured groups are read every 5 minutes by default; new messages are forwarded to you, not stored in the message table, and never answered in the group.
 - **It steps aside once you have spoken.** It checks before starting the agent and re-reads the chat right before sending; if you said anything after the incoming message, it does not reply. Order is decided by each message's position number (`message_position`), so messages within the same minute are told apart.
 - **The Claude Code worker does not read your global instructions.** It runs with `--setting-sources ""` by default, so it sees neither your user-level settings nor your CLAUDE.md (`[agent] user_settings = off`; `doctor` warns when it is `on`).
 - **At most one reply per incoming message.** It records the intent locally before sending. If the outcome is unclear, it locks the chat and reads back to reconcile. It never resends automatically.
@@ -128,6 +129,13 @@ The generated service carries your current PATH, HOME and USER: timer environmen
 
 Without a bot and without a command group, notices to you are local: a system notification on macOS, `notify-send` on Linux, and otherwise a file `~/.standin/ALERT`; each one is also appended to `~/.standin/notices.txt` (cleaned up after `retention_days`). `./standin status` says how many you have not seen and lists them.
 
+### Optional: watch a few groups
+
+1. List recent active groups with `./standin chats --groups`; add `--all` for more.
+2. Add the `chat_id` values to `watch_groups` under `[reply]`, separated by commas (up to 10).
+3. They are read every 5 minutes by default (the interval is `others_interval_s`); the latest three messages per group are forwarded individually and the rest as a count.
+4. Watching only forwards notices to you: it does not store the messages in the message table, start an agent, or reply in the group.
+
 ## Automatic upgrades
 
 If you installed with `git clone`, every 24 hours (`[update] interval_h`), at the very start of a round, it checks `origin` for a higher release tag (of the form `v1.2.3`). If there is one it fast-forwards to it and the next round runs the new code; `./standin run` restarts itself after that round. `./standin status` shows "upgraded to x.y.z" or why this check was skipped; a successful upgrade sends no notice.
@@ -143,11 +151,11 @@ Safeguards:
 
 By hand: `./standin update` checks and upgrades now; `./standin update --check` only says whether a new version exists; a running `./standin run` switches to the new code before its next round. To turn the automatic check off, set `[update] auto = off` in the config (the manual commands still work). An install from a downloaded archive is not a git checkout and does not upgrade itself.
 
-The risk to know about: automatic upgrades mean running the code behind a new tag on `origin`, on your computer, with your Feishu identity. It is exactly as trustworthy as the remote you cloned from; there is no signature check. If that worries you, set `auto = off`, read the changes yourself, then run `./standin update`.
+The risk to know about: automatic upgrades mean running the code behind a new tag on `origin`, on your computer, with your Feishu identity. It is exactly as trustworthy as the remote you cloned from; there is no signature check. If that worries you, set `auto = off`, read the changes yourself, then run `./standin update`. See `CHANGELOG.md` for what changed in each version.
 
 ## What it reads and keeps in the background
 
-- **What it reads.** Every round (every minute by default) it reads the allowlisted chats and the bot chat (without a bot: the command group). The 20 most active non-allowlisted private chats and group @mentions of you are read every `others_interval_s` (5 minutes by default) only to tell you "who, first 40 characters"; they are not stored in the message table and not given to the AI service. Without a bot, group @mentions are not searched by default.
+- **What it reads.** Every round (every minute by default) it reads the allowlisted chats and the bot chat (without a bot: the command group). The 20 most active non-allowlisted private chats, watched groups and group @mentions of you are read every `others_interval_s` (5 minutes by default) only to tell you "who, first 40 characters"; they are not stored in the message table and not given to the AI service. Without a bot, group @mentions are not searched by default.
 - **What it keeps.** The other person's messages from allowlisted chats, the drafts, and the notices to you (which contain other people's first 40 characters and draft text) are kept in a local SQLite file (`~/.standin/`, mode 600); without a bot the notices are also appended to `~/.standin/notices.txt`. After `retention_days` (14 by default) the text is cleared and only hashes remain; notices not yet sent by then are never sent. Logs hold hashes, lengths and refusal codes only.
 - **What it sends to the AI service.** Only allowlisted chats: the batch, the chat's last 20 messages (both sides), your own style notes and your note on that person.
 - **Background is yours to build.** Freshly installed, it only knows the chat context, so ordinary drafts are expected. Run it in dry-run mode for a few days, see where the drafts go wrong, and add what is missing to `profile_file` (your tone and rules), `~/.standin/notes/<chat_id>.md` (a note per person) and `knowledge_dir` (reference material, only for runtimes that can read files) before moving up a mode. It never writes to these files itself.
@@ -192,6 +200,7 @@ If something may have been sent twice:
 - **Admin approval**: publishing the app, `im:message.send_as_user` and `search:message` usually need an admin. If you cannot wait, start with the no-bot option (`./standin init --no-bot`): no app to publish, and a dry run needs only the two read scopes. What to ask an admin for is in [docs/ADMIN.zh.md](docs/ADMIN.zh.md).
 - **Missing send scopes**: the gate refuses to send, the draft is marked `missing_scope`, and the notice says which scope is missing and how to add it; `approve` says so directly too. A read-only dry run is not affected.
 - **It stops after an hour or two**: refreshing of `user_access_token` is off, or you added permissions or published a new version without running `auth login` again. `./standin doctor` says so under 「授权」 (authorization). When the Feishu identity is unusable it stops starting agents and tells you once; it tells you again when it recovers.
+- **You are warned before your login expires.** By default once, 3 days ahead; set `login_warn_days = 0` under `[owner]` if you do not want the warning.
 - **init cannot recognise the bot chat**: send your app's bot a message in Feishu first, then rerun `./standin init`; otherwise pick one of the listed candidates with `--bot-chat`.
 - **init or doctor says the Feishu CLI "did not return within N seconds"**: that is a timeout, not a missing CLI. Starting it through npx can take over 30 seconds on a busy machine; a global install (`npm i -g @larksuite/cli`, with `lark_cmd` set to `lark-cli` or an absolute path) is much faster. `init` always waits 30 seconds; for `doctor` and normal runs you can raise `lark_timeout_s`.
 - **The timer is installed but nothing happens**: check 「心跳」 (heartbeat) in `./standin doctor`. If the background environment cannot find the commands, use absolute paths for `lark_cmd` and the agent command, then `service install --apply` again. Logs are in `~/.standin/logs/`; `./standin log --chat <chat_id>` shows them (logs hold hashes, lengths and refusal codes, never message text).

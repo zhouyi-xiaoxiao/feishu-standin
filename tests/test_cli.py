@@ -264,6 +264,23 @@ class Commands(TickCase, CliCase):
         self.assertTrue(short.startswith("chat_id"))
         self.assertEqual((len(short.splitlines()), len(full.splitlines())), (51, 58))  # 表头 + 50 / 表头 + 全部 57 个
 
+    def test_chats_groups_lists_groups_with_watch_mark(self):
+        self.world.add_group("oc_fake_team", "项目群", ["ou_fake_aming"])
+        self.world.add_group("oc_fake_news", "通知群", ["ou_fake_aming"])
+        self.cfg = self.write_config(reply__watch_groups="oc_fake_team")
+        rc, out = self.cli("chats", "--groups")
+        lines = out.splitlines()
+        self.assertEqual(rc, 0)
+        self.assertTrue(lines[0].startswith("chat_id") and "旁听" in lines[0])
+        self.assertIn("✓", next(l for l in lines if l.startswith("oc_fake_team")))
+        self.assertNotIn("✓", next(l for l in lines if l.startswith("oc_fake_news")))
+        self.assertNotIn(self.aming, out)  # 私聊不在群列表里
+        self.assertFalse(self.cli("chats")[1].startswith("chat_id" + " " * 27 + "旁听"))  # 不带 --groups 还是原来的私聊表
+        self.world.set_fault("chat_list_error")
+        rc, out = self.cli("chats", "--groups")
+        self.assertEqual(rc, 1)
+        self.assertIn("读不到群列表", out)
+
     def test_drafts_show_incoming_text_and_approval(self):
         self.aming_says("周五的会改到几点？")
         self.tick()

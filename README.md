@@ -18,6 +18,7 @@
 
 - **代理只交回 JSON，发送只有一个出口。** 真正发消息的只有 `standin tick`，每条都要过闸门。`claude`、`codex` 两个预设不给代理发送命令（Claude Code 连 shell 和写文件的工具都不给）；`runtime = command` 接的是你自己的程序，它在你的账号下运行，能做什么由你负责（`examples/agent_http.py` 只发 HTTP 请求）。
 - **只回白名单里的一对一私聊。** 白名单外的私聊和群里 @你，只私信告诉你「谁找你、说了什么」，不起代理；它们默认每 5 分钟才读一次（`[reply] others_interval_s = 300`，0 表示每轮都读），白名单会话和机器人私聊（免机器人时是口令群）每轮都读。
+- **旁听群只转告、不发言。** 配好的群默认每 5 分钟读一次，新消息只转告你，不进消息表，也不会往群里回复。
 - **你本人说过话就让路。** 派代理前看一次，发送前再现读一次会话；你在对方消息之后说过任何话，这条就不回了。先后按每条消息的顺序号（`message_position`）比，同一分钟里的也分得清。
 - **Claude Code 工人不读你的全局说明。** 默认带 `--setting-sources ""`，工人看不到你的用户级设置和 CLAUDE.md（`[agent] user_settings = off`；改成 `on` 时 `doctor` 给 ⚠）。
 - **一条消息最多一条回复。** 先把「要发」写进本地库再发；结果不明就锁住这个会话、读回核对，绝不自动重发。
@@ -128,6 +129,13 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 
 免机器人又没配口令群时，给你的通知走本机：macOS 弹系统通知，Linux 用 `notify-send`，都没有就写 `~/.standin/ALERT`；每条另外追加到 `~/.standin/notices.txt`（按 `retention_days` 清理）。`./standin status` 会说有几条没看，并列出来。
 
+### 可选：旁听几个群
+
+1. 先列出最近活跃的群：`./standin chats --groups`；需要更多时加 `--all`。
+2. 把要旁听的 `chat_id` 写进 `[reply]` 下的 `watch_groups`，逗号分隔，最多 10 个。
+3. 它默认每 5 分钟读一次这些群（间隔就是 `others_interval_s`）；每群最新 3 条逐条转告，其余只报条数。
+4. 旁听只转告你，不进消息表，不起代理，也永远不在群里发言。
+
 ## 自动升级
 
 用 `git clone` 装的，它每 24 小时（`[update] interval_h`）在一轮的最开头看一次 `origin` 上有没有更高的发布标签（形如 `v1.2.3`），有就快进过去，下一轮用新代码；`./standin run` 会在这一轮结束后重新启动自己。`./standin status` 显示「已自动升级到 x.y.z」或这次为什么跳过，升级成功不发通知。
@@ -143,11 +151,11 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 
 手动：`./standin update` 现在就查并升级，`./standin update --check` 只看有没有新版本；在跑的 `./standin run` 会在下一轮开始前换成新代码。不想要自动的，在配置里写 `[update] auto = off`（手动的照常能用）。下载压缩包装的不是 git 检出，不会自动升级。
 
-要知道的风险：自动升级等于在你的电脑上、以你的飞书身份运行 `origin` 上新标签里的代码。它的可信度就是你克隆的那个远端的可信度，没有签名校验。不放心就设 `auto = off`，自己看过改动再 `./standin update`。
+要知道的风险：自动升级等于在你的电脑上、以你的飞书身份运行 `origin` 上新标签里的代码。它的可信度就是你克隆的那个远端的可信度，没有签名校验。不放心就设 `auto = off`，自己看过改动再 `./standin update`。每一版改了什么见 `CHANGELOG.md`。
 
 ## 它在后台读什么、存什么
 
-- **读什么。** 每轮（默认每分钟）读白名单里的私聊和机器人私聊（免机器人时是口令群）；白名单外最活跃的 20 个私聊、群里 @你 的消息每 `others_interval_s`（默认 5 分钟）读一次，只转告你「谁、前 40 字」，不存进消息表、不交给 AI 服务。免机器人时默认不搜群里 @你。
+- **读什么。** 每轮（默认每分钟）读白名单里的私聊和机器人私聊（免机器人时是口令群）；白名单外最活跃的 20 个私聊、旁听群、群里 @你 的消息每 `others_interval_s`（默认 5 分钟）读一次，只转告你「谁、前 40 字」，不存进消息表、不交给 AI 服务。免机器人时默认不搜群里 @你。
 - **存什么。** 白名单会话里对方的消息原文、草稿，以及给你的通知（里面有别人消息的前 40 字和草稿正文）存在本机 SQLite（`~/.standin/`，权限 600）；免机器人时通知另外追加到 `~/.standin/notices.txt`。过了 `retention_days`（默认 14 天）清空正文，只留哈希；过期还没发出的通知不再发。日志只记哈希、长度和拒绝码。
 - **发给谁。** 只有白名单会话的内容会作为提示词发给你配置的 AI 服务：本批消息加上这个会话最近 20 条（双方的话都有），再加上你写的口吻说明和这个人的备注。
 - **背景要你自己攒。** 刚装上它只知道聊天上下文，草稿回得一般是正常的。先在演练模式跑几天，看草稿哪里不对，把缺的背景补进 `profile_file`（你的口吻和规矩）、`~/.standin/notes/<chat_id>.md`（对每个人的备注）和 `knowledge_dir`（可查的资料，只有能读文件的运行时用得上），再往下一档走。它不会自己往这些文件里写东西。
@@ -192,6 +200,7 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 - **管理员审批**：发布应用、`im:message.send_as_user`、`search:message` 一般都要管理员同意。等不了就先用免机器人选项（`./standin init --no-bot`），不用发布应用，演练只要两项读权限；要批的东西写在 [docs/ADMIN.zh.md](docs/ADMIN.zh.md)，可以直接转给管理员。
 - **缺发送权限**：闸门拒发，草稿上记 `missing_scope`，通知里写明缺哪项、怎么补；`approve` 也会直接说缺哪项。只读的演练不受影响。
 - **用了一两个小时就断了**：没开「刷新 user_access_token」，或者加了权限、发了新版本后没有重新 `auth login`。`./standin doctor` 的「授权」一项会直接说没有 refresh token。飞书身份不可用时，它停止派代理，私信你一次，恢复后再私信一次。
+- **登录快到期会提前提醒。** 默认提前 3 天提醒一次；不想要，就在 `[owner]` 下把 `login_warn_days` 设成 `0`。
 - **init 说认不出机器人私聊**：先在飞书里给你的应用机器人发一句话，再重跑 `./standin init`；还不行就从它列出的候选里挑一个，用 `--bot-chat` 指定。
 - **init 或 doctor 说飞书命令行「N 秒没有返回」**：这是超时，不是找不到。经 npx 启动在机器忙时可能要三十多秒；全局安装（`npm i -g @larksuite/cli`，`lark_cmd` 写 `lark-cli` 或绝对路径）快得多。`init` 固定等 30 秒；`doctor` 和日常运行的等待时间可以用 `lark_timeout_s` 调大。
 - **定时服务装了不跑**：`./standin doctor` 看「心跳」；后台环境找不到命令时，把配置里的 `lark_cmd` 和代理命令写成绝对路径，再重新 `service install --apply`。日志在 `~/.standin/logs/`，可以用 `./standin log --chat <chat_id>` 看（日志不记正文，只记哈希、长度和拒绝码）。
