@@ -1,9 +1,11 @@
 # 更新记录 / Changelog
 
-## 0.3.0（2026-12-07）
+## 0.3.0（2026-12-09）
 
 ### 新增
 
+- **原生 Windows 支持（与 macOS / Linux 双端兼容）**：提供 `standin.cmd` 入口（PowerShell / CMD 可直接跑 `.\standin.cmd` 或 `python standin`），支持 Windows 单实例文件锁（`msvcrt`）、状态目录与配置文件 NTFS 权限收紧与检查（`icacls`）、无系统 `tzdata` 时的常见时区回退、npm 全局 `.cmd`/`.bat` 命令自动解析、超时与停机时的子进程树清理（`taskkill /T /F`）、Windows 路径反斜杠参数拆分，以及基于 `schtasks` + `pythonw.exe` 的无黑框后台定时任务（`standin service install --apply`）。
+- **Codex 完整兼容与 AI 辅助上手**：`codex` 运行时默认加 `-c mcp_servers={}` 阻断外部 MCP 工具加载；`[agent] user_settings = on` 现同时支持 `codex`（关闭 `--ignore-user-config` 以加载 `config.toml` 里的自定义服务商与连接设置，同时保留 `-s read-only` 强制只读沙箱；`standin init --runtime codex` 检测到自定义服务商配置时会自动开启），并在真实 `codex-cli` 上完成 `doctor --deep` 验证；仓库根目录新增 `AGENTS.md`，可直接把仓库交给 Codex 自动完成环境检查、初始化和演练。
 - **旁听群**：在 `[reply] watch_groups` 里写上要旁听的群（最多 10 个；`./standin chats --groups` 会列出群和它们的 `chat_id`）。新消息只转告你：每群每次最新 3 条逐条转告，其余只报条数。不在群里发言，内容不进消息表。
 - **登录到期提前提醒**：默认提前 3 天提醒你一次，每天检查一次登录状态；在 `[owner]` 下设 `login_warn_days = 0` 可以关掉。
 - **对账退避和每轮上限**：结果不明的发送读不全或读失败时，隔 1、2、4、8 分钟再试，之后每 15 分钟一次；每轮最多读 5 条，排不上的下一轮接着读。会话卡住时不再每分钟都去读一遍。读不全满 2 小时的那条提醒，从最近一段连续读不全开始算；中间读全过一次就重新计时。
@@ -38,10 +40,12 @@
 
 ## English
 
-### 0.3.0 (2026-12-07)
+### 0.3.0 (2026-12-09)
 
 #### Added
 
+- **Native Windows support (alongside macOS and Linux)**: includes `standin.cmd` for PowerShell and CMD (`.\standin.cmd` or `python standin`), a single-instance file lock via `msvcrt`, NTFS ACL tightening and audit (`icacls`) for the state directory and config file, a `tzdata`-free fallback for common fixed timezones, automatic resolution of npm `.cmd`/`.bat` shims, process-tree termination via `taskkill /T /F`, Windows backslash-preserving argument parsing, and a windowless background Scheduled Task (`schtasks` + `pythonw.exe` via `standin service install --apply`).
+- **Full Codex compatibility and agent-assisted setup**: the `codex` runtime now passes `-c mcp_servers={}` to prevent external MCP servers from loading; `[agent] user_settings = on` now also applies to `codex` (omitting `--ignore-user-config` so custom model providers and transport settings in `config.toml` work while `-s read-only` stays enforced; `standin init --runtime codex` enables this automatically when detected), verified end to end with `doctor --deep` on `codex-cli`; added root `AGENTS.md` so users can hand the repository URL directly to Codex to guide setup and dry-run verification.
 - **Watched groups**: list the groups to watch in `[reply] watch_groups` (up to 10; `./standin chats --groups` lists groups with their `chat_id`). New messages are only forwarded to you: the latest three per group per check individually, the rest as a count. standin never replies in the group, and the messages are not stored in the message table.
 - **Early login-expiry warnings**: by default you are warned once, 3 days ahead, and the login status is checked once a day; set `login_warn_days = 0` under `[owner]` to turn this off.
 - **Reconciliation backoff and a per-round limit**: when a send with an unclear outcome cannot be read back completely, or the read fails, standin tries again after 1, 2, 4 and 8 minutes and then every 15 minutes. It reads at most five such records per round and takes the rest in later rounds. A stuck chat is no longer re-read every minute. The two-hour notice for incomplete reads counts from the start of the current run of incomplete reads; one complete read restarts it.

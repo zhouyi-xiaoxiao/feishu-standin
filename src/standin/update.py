@@ -7,7 +7,7 @@ git 调用不经 shell、带超时、不弹交互、不跑仓库里的钩子。
 
 import contextlib, json, os, re, shlex, shutil, signal, subprocess, sys
 
-from . import __version__, notify, outbox, store
+from . import __version__, notify, outbox, store, worker
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 程序目录（./standin 所在）
 TAG_RE = re.compile(r"v(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
@@ -22,16 +22,19 @@ def _git(root, *args, timeout=GIT_S):
     """不经 shell、带超时、不弹交互：脱离控制终端（ssh 要口令、问主机指纹时直接失败），超时连子进程（ssh 等）一起杀。"""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}  # 环境里的 GIT_DIR 之类不能把操作引到别处
     env.update(GIT_TERMINAL_PROMPT="0", SSH_ASKPASS_REQUIRE="never")
+    null_hooks = "NUL" if os.name == "nt" else "/dev/null"
     p = None
     try:
-        p = subprocess.Popen(["git", "-c", "core.hooksPath=/dev/null", "-C", root, *args], stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, env=env, start_new_session=True)
+        p = subprocess.Popen(["git", "-c", "core.hooksPath=" + null_hooks, "-C", root, *args], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
+                             errors="replace", env=env, **worker.popen_group_kw())
         out = p.communicate(timeout=timeout)[0]
         return p.returncode, out.strip()
     except (OSError, subprocess.SubprocessError):  # 含超时：git 和它起的 ssh 等在同一个进程组里，一起杀掉
         with contextlib.suppress(OSError, AttributeError):
-            os.killpg(p.pid, signal.SIGKILL)
-            p.communicate()
+            if p is not None:
+                worker._killpg(p.pid, worker.SIGKILL)
+                p.communicate()
     return 1, ""
 
 def version_of(root):
@@ -64,8 +67,8 @@ def _blocked(root, db, cfg):
 
 def _workers(db):
     for (pgid,) in db.execute("SELECT pgid FROM runs WHERE ended IS NULL AND pgid IS NOT NULL").fetchall():
-        with contextlib.suppress(OSError, ValueError):
-            return os.killpg(pgid, 0) is None  # 进程组还在
+        if worker.group_alive(pgid):
+            return True
     return False
 
 def run(root, db, cfg, clock, check=False, python=None):
@@ -138,7 +141,8 @@ def _selfcheck(root, cfg, python):
     """用新代码跑一次 selfcheck：导入全部模块、读配置、只读打开库核对库版本，不联网。退出码 0 且输出 ok 才算过。"""
     try:
         p = subprocess.run([python, os.path.join(root, "standin"), "--config", cfg.path, "selfcheck"], capture_output=True,
-                           text=True, timeout=CHECK_S, stdin=subprocess.DEVNULL, start_new_session=True)
+                           text=True, encoding="utf-8", errors="replace", timeout=CHECK_S, stdin=subprocess.DEVNULL,
+                           **worker.popen_group_kw())
         return p.returncode == 0 and json.loads(p.stdout.strip().splitlines()[-1]).get("ok") is True
     except (OSError, subprocess.SubprocessError, ValueError, IndexError, AttributeError):
         return False

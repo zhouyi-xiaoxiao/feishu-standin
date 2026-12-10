@@ -4,11 +4,15 @@
 不管：任何业务判断（闸门、对账、扫描各自在自己的模块里）。库坏了或不见了一律抛 StoreError，调用方走本机兜底通知；绝不新建空库：空库会丢掉「已发」记录，下一轮就会重发。
 """
 
-import contextlib, datetime, errno, functools, hashlib, json, os, re, sqlite3
+import contextlib, datetime, errno, functools, hashlib, json, os, re, sqlite3, subprocess, tempfile
 try:
     import fcntl
-except ImportError:  # 原生 Windows 没有 fcntl；延迟到拿锁时报错，让 --help 和 doctor 能正常输出
+except ImportError:
     fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 QUICK_CHECK_EVERY_S, MARKER = 6 * 3600, "standin.id"  # 标记文件建库时写下，库不见了才能识别出来而不是悄悄重建
 
@@ -55,17 +59,75 @@ class StoreError(Exception):
 class Busy(Exception):
     """另一个 tick 正拿着单实例锁。"""
 
+_ACL_CACHE = set()
+_SDDL_ALLOW_RE = re.compile(r"\(A;[^)]*;([^;)]+)\)")
+
+@functools.lru_cache(maxsize=1)
+def _win_user_sid():
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        p = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=10, stdin=subprocess.DEVNULL)
+        if p.returncode == 0 and "," in p.stdout:
+            sid = p.stdout.strip().splitlines()[-1].split(",")[-1].strip().strip('"')
+            return sid if sid.startswith("S-1-") else ""
+    return ""
+
+def win_restrict_acl(path, is_dir=False, force=False):
+    """Windows 上重置并收紧目录或文件 ACL：清除原有显式 ACE，只保留当前用户 SID、SYSTEM、Administrators。"""
+    if os.name != "nt" or not path:
+        return
+    key = (os.path.normcase(os.path.abspath(path)), bool(is_dir))
+    if not force and key in _ACL_CACHE or not os.path.exists(path):
+        return
+    sid = _win_user_sid()
+    if not sid:
+        return
+    perm = ":(OI)(CI)F" if is_dir else ":F"
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["icacls", path, "/reset", "/q"], capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
+        r = subprocess.run(["icacls", path, "/inheritance:r", "/grant:r",
+                            "*S-1-5-18" + perm, "*S-1-5-32-544" + perm, "*" + sid + perm],
+                           capture_output=True, timeout=15, stdin=subprocess.DEVNULL)
+        if r.returncode == 0:
+            _ACL_CACHE.add(key)
+
+def win_acl_private(path):
+    """导出 Windows SDDL（icacls /save），核对全部允许 ACE 的主体均在 {SY, BA, 当前用户 SID} 白名单内。"""
+    if os.name != "nt":
+        return True
+    sid = _win_user_sid()
+    if not sid or not os.path.exists(path):
+        return False
+    fd, tmp = tempfile.mkstemp(prefix="standin-acl-")
+    os.close(fd)
+    try:
+        r = subprocess.run(["icacls", path, "/save", tmp, "/q"], capture_output=True, timeout=10,
+                           stdin=subprocess.DEVNULL)
+        with open(tmp, encoding="utf-16-le", errors="replace") as f:
+            sddl = f.read()
+        found = set(_SDDL_ALLOW_RE.findall(sddl))
+        return r.returncode == 0 and bool(found) and found <= {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", sid}
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+
 def ensure_state_dir(state_dir):
     os.makedirs(state_dir, mode=0o700, exist_ok=True)
-    os.chmod(state_dir, 0o700)
+    with contextlib.suppress(OSError if os.name == "nt" else FileNotFoundError):
+        os.chmod(state_dir, 0o700)
+    win_restrict_acl(state_dir, is_dir=True)
     for sub in ("logs", "notes"):
         os.makedirs(os.path.join(state_dir, sub), mode=0o700, exist_ok=True)
 
 def fix_perms(state_dir):
-    """目录 700，库和 -wal、-shm、日志 600。每次打开库后都跑，WAL 文件是 SQLite 事后才建的。"""
-    os.chmod(state_dir, 0o700)
+    """目录 700，库和 -wal、-shm、日志 600；Windows 收紧目录继承 ACL。每次打开库后都跑。"""
+    with contextlib.suppress(OSError if os.name == "nt" else FileNotFoundError):
+        os.chmod(state_dir, 0o700)
+    win_restrict_acl(state_dir, is_dir=True)
     for name in ("standin.db", "standin.db-wal", "standin.db-shm", MARKER, "tick.lock", "ALERT"):
-        with contextlib.suppress(FileNotFoundError):
+        with contextlib.suppress(OSError if os.name == "nt" else FileNotFoundError):
             os.chmod(os.path.join(state_dir, name), 0o600)
 
 def open_db(state_dir, clock, create=False):
@@ -143,20 +205,37 @@ def current_mode(db, cfg):
 @contextlib.contextmanager
 def tick_lock(state_dir):
     """整轮持有的单实例锁。拿不到抛 Busy。锁文件里写 pid 只为排障时看，判断不靠它。"""
-    if fcntl is None:
-        raise RuntimeError("原生 Windows 不支持单实例锁（需要 POSIX flock / WSL2）")
+    if fcntl is None and msvcrt is None:
+        raise RuntimeError("当前平台不支持单实例文件锁")
     ensure_state_dir(state_dir)
     fd = os.open(os.path.join(state_dir, "tick.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    locked = False
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\n")  # 先保证至少 1 字节，避免空文件上字节区间锁行为不一致
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            locked = True
         except OSError as e:
-            raise Busy() if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES) else e
-        os.ftruncate(fd, 0)
-        os.write(fd, str(os.getpid()).encode())
+            if fcntl is None or e.errno in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                raise Busy()
+            raise
+        buf = ("%-16d\n" % os.getpid()).encode()
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, buf)
+        with contextlib.suppress(OSError):
+            os.ftruncate(fd, len(buf))
         yield fd
     finally:
-        os.close(fd)  # 关闭即释放 flock
+        if locked and fcntl is None and msvcrt is not None:
+            with contextlib.suppress(OSError):
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        os.close(fd)  # 关闭即释放文件锁
 
 def purge(db, retention_days, now):
     """过期原文置空（哈希和长度留着对账去重；还锁着的会话的 outbox 不清），删已结束的旧运行记录，再增量回收。"""
@@ -196,8 +275,8 @@ def log_event(state_dir, now, event, tz=None, **fields):
     """追加一行到 logs/YYYY-MM-DD.jsonl（日期按 tz，缺省 UTC）。传了正文类字段直接报错，防止误记。"""
     if bad := sorted({"text", "body", "prompt", "content"} & set(fields)):
         raise ValueError("log_event 不记正文：%s" % "、".join(bad))
+    ensure_state_dir(state_dir)
     logs = os.path.join(state_dir, "logs")
-    os.makedirs(logs, mode=0o700, exist_ok=True)
     path = os.path.join(logs, "%s.jsonl" % datetime.datetime.fromtimestamp(now, tz or datetime.timezone.utc).date())
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
         print(json.dumps({"t": round(now, 3), "event": event, **fields}, ensure_ascii=False, sort_keys=True), file=f)

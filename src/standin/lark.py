@@ -7,6 +7,7 @@
 """
 
 import contextlib, datetime, json, os, re, subprocess
+from . import runtimes
 
 OK, BUSINESS, LOCAL, AUTH, UNKNOWN = "ok", "business_error", "local_error", "auth", "unknown"
 # 令牌缺失、无效、过期、权限没授：都表示「这个身份现在用不了」，按飞书不可用处理。
@@ -45,7 +46,8 @@ class LarkResult:
 def subprocess_runner(argv, stdin, env, timeout):
     """默认的执行方式。返回 (rc, stdout, stderr)；超时抛 LarkTimeout；起不来抛 OSError。"""
     try:
-        p = subprocess.run(argv, input=stdin or "", capture_output=True, text=True, timeout=timeout, env=env)
+        p = subprocess.run(runtimes.resolve_argv(argv, env), input=stdin or "", capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, env=env)
     except subprocess.TimeoutExpired:
         raise LarkTimeout()
     return p.returncode, p.stdout or "", p.stderr or ""

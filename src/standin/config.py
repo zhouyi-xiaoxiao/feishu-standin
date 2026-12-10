@@ -6,7 +6,7 @@
 
 import configparser, os, re, shlex
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
+from . import clock as clockmod, store
 
 ACK = "I_UNDERSTAND"
 DISCLOSE_DEFAULT = {"zh": "我是{name}的 AI 助手，先替{name}回一下：", "en": "This is {name}'s AI assistant, replying for {name}: "}
@@ -60,7 +60,7 @@ class ConfigError(Exception):
 
 def default_path(environ=None):
     env = os.environ if environ is None else environ
-    return env.get("STANDIN_CONFIG") or os.path.expanduser("~/.standin/standin.ini")
+    return env.get("STANDIN_CONFIG") or os.path.normpath(os.path.expanduser("~/.standin/standin.ini"))
 
 def load(path=None):
     path = path or default_path()
@@ -128,7 +128,7 @@ def _convert(kind, raw, extra):
         return tuple(x for x in re.split(r"[,\s]+", raw) if x)
     if kind == "args":
         try:
-            return tuple(shlex.split(raw))
+            return split_args(raw)
         except ValueError as e:
             raise ValueError("引号不配对：%s" % e)
     if kind == "path":
@@ -144,11 +144,60 @@ def _convert(kind, raw, extra):
                 raise ValueError("正则 %r 编译失败：%s" % (p, e))
         return pats
     if kind == "tz" and raw:
-        try:
-            ZoneInfo(raw)
-        except Exception:
-            raise ValueError("时区 %r 加载不了" % raw)
+        clockmod.tz(raw)
     return raw  # str、choice、tz
+
+def split_args(raw, win=None):
+    """拆分命令行参数。POSIX 用 shlex.split；Windows 按 CRT / CommandLineToArgvW 规则保留路径反斜杠并处理引号奇偶转义。"""
+    if not (os.name == "nt" if win is None else win):
+        return tuple(shlex.split(raw))
+    out, cur, q, had_q, i, n = [], [], None, False, 0, len(raw)
+    while i < n:
+        c = raw[i]
+        if c == "\\" and q != "'":
+            bs = 0
+            while i < n and raw[i] == "\\":
+                bs += 1
+                i += 1
+            if i < n and raw[i] == '"':
+                cur.append("\\" * (bs // 2))
+                if bs % 2:
+                    cur.append('"')
+                elif q == '"':
+                    if i + 1 < n and raw[i + 1] == '"':
+                        cur.append('"')
+                        i += 1
+                    else:
+                        q = None
+                else:
+                    q, had_q = '"', True
+                i += 1
+            else:
+                cur.append("\\" * bs)
+            continue
+        if q:
+            if c == q:
+                if q == '"' and i + 1 < n and raw[i + 1] == '"':
+                    cur.append('"')
+                    i += 1
+                else:
+                    q = None
+            else:
+                cur.append(c)
+        elif c in ('"', "'"):
+            q, had_q = c, True
+        elif c.isspace():
+            if cur or had_q:
+                out.append("".join(cur))
+                cur, had_q = [], False
+        else:
+            cur.append(c)
+        i += 1
+    if q:
+        raise ValueError("No closing quotation")
+    if cur or had_q:
+        out.append("".join(cur))
+    return tuple(out)
 
 def parse_hours(raw):
     """'08:00-22:00' -> (480, 1320)，单位是当天的分钟；允许跨午夜（如 23:30-07:30）；空串 -> None。"""
@@ -197,9 +246,10 @@ def _validate(cfg, lines):
 
 def knowledge_dir_problem(path, state_dir):
     """返回知识目录太宽的原因，空串表示没问题；都按解析符号链接后的真实路径比。"""
-    real, home, st = os.path.realpath(path), os.path.realpath(os.path.expanduser("~")), os.path.realpath(state_dir)
+    real, home, st = (os.path.normcase(os.path.realpath(p)) for p in (path, os.path.expanduser("~"), state_dir))
     pre = real.rstrip(os.sep) + os.sep
-    checks = ((real == "/", "解析后是根目录"), (real == home, "解析后是家目录本身"), ((home + os.sep).startswith(pre), "包含了家目录"),
+    is_root = real == "/" or os.path.dirname(real.rstrip(os.sep) or real) == (real.rstrip(os.sep) or real)
+    checks = ((is_root, "解析后是根目录"), (real == home, "解析后是家目录本身"), ((home + os.sep).startswith(pre), "包含了家目录"),
               (st == real or st.startswith(pre), "包含了状态目录（工人会读到数据库）"))
     return next((why for bad, why in checks if bad), "")
 
@@ -232,6 +282,7 @@ def update_key(path, section, key, value):
     with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(path + ".tmp", path)
+    store.win_restrict_acl(path, is_dir=False, force=True)
 
 def _find_line(lines, section, key=None):
     cur = None

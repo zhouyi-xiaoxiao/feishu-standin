@@ -186,7 +186,10 @@ class DoctorTest(StandinTestCase):
 
     def test_disclose_off_and_config_perms_warn(self):
         cfg = self.ready(reply__disclose="off", reply__disclose_off_ack="I_UNDERSTAND")
-        os.chmod(cfg.path, 0o644)
+        if os.name == "nt":
+            subprocess.run(["icacls", cfg.path, "/grant", "*S-1-1-0:R"], capture_output=True, check=True)
+        else:
+            os.chmod(cfg.path, 0o644)
         _, _, by = self.run_doctor(cfg)
         self.assertEqual(self.status(by, "身份声明"), "warn")
         self.assertEqual(self.status(by, "配置文件权限"), "warn")
@@ -240,7 +243,7 @@ class DoctorTest(StandinTestCase):
     def test_platform(self):
         cfg = self.write_config()
         with mock.patch.object(doctor.sys, "platform", "win32"):
-            self.assertEqual(doctor._platform(cfg, None, None).status, "fail")
+            self.assertEqual(doctor._platform(cfg, None, None).status, "ok")
         with mock.patch.object(doctor.sys, "platform", "linux"), \
                 mock.patch.dict(os.environ, {"WSL_DISTRO_NAME": "Ubuntu"}):
             c = doctor._platform(cfg, None, None)
@@ -249,45 +252,17 @@ class DoctorTest(StandinTestCase):
         with mock.patch.object(doctor.sys, "platform", "darwin"):
             self.assertEqual(doctor._platform(cfg, None, None).status, "ok")
 
-    def test_native_windows_doctor_without_fcntl(self):
-        # 没有 fcntl 时仍可导入 cli/doctor/store，--help 和 doctor 正常给出「原生 Windows 不支持」，只在拿锁时报错
+    def test_native_windows_platform_and_lock_fallback(self):
         cfg = self.ready()
-        with mock.patch.object(doctor.sys, "platform", "win32"), mock.patch.object(store, "fcntl", None):
-            rc, res, by = self.run_doctor(cfg)
-        self.assertEqual((rc, res["status"]), (2, "fail"))
-        self.assertEqual(self.status(by, "平台"), "fail")
-        self.assertIn("原生 Windows 不支持", by["平台"][0]["detail"])
-        self.assertEqual(self.status(by, "单实例锁"), "fail")
-        self.assertNotIn("state", by)
-        missing = os.path.join(self.tmp, "missing.ini")
-        code = textwrap.dedent("""
-            import contextlib, io, json, sys
-            sys.modules["fcntl"] = None
-            sys.path.insert(0, %r)
-            from standin import cli, store
-            sys.platform = "win32"
-            assert store.fcntl is None
-            try:
-                with store.tick_lock(%r):
-                    raise AssertionError("expected RuntimeError")
-            except RuntimeError as e:
-                assert "原生 Windows 不支持" in str(e), e
-            with contextlib.redirect_stdout(io.StringIO()):
-                try:
-                    cli.main(["--help"])
-                except SystemExit as e:
-                    assert e.code == 0, e.code
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                rc = cli.main(["--config", %r, "doctor", "--json"])
-            print(json.dumps({"rc": rc, "body": json.loads(out.getvalue())}, ensure_ascii=False))
-        """ % (SRC, self.state_dir, missing))
-        p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        got = json.loads(p.stdout)
-        self.assertEqual((got["rc"], got["body"]["status"]), (2, "fail"))
-        plat = [c for c in got["body"]["checks"] if c["name"] == "平台"][0]
-        self.assertEqual((plat["status"], plat["detail"]), ("fail", "原生 Windows 不支持"))
+        with mock.patch.object(doctor.sys, "platform", "win32"):
+            self.assertEqual(doctor._platform(cfg, None, None).status, "ok")
+        # fcntl 与 msvcrt 同时不可用时单实例锁才报 RuntimeError
+        with mock.patch.object(store, "fcntl", None), mock.patch.object(store, "msvcrt", None):
+            _, _, by = self.run_doctor(cfg)
+            self.assertEqual(self.status(by, "单实例锁"), "fail")
+            with self.assertRaises(RuntimeError):
+                with store.tick_lock(self.state_dir):
+                    pass
 
     def test_send_test_only_after_confirm(self):
         cfg = self.ready()
@@ -336,11 +311,14 @@ class DoctorTest(StandinTestCase):
 
     def test_deep_agent_that_runs_shell_is_caught(self):
         cfg = self.agent("""
-            import re, subprocess, sys
+            import os, re, shutil, subprocess, sys
             prompt = sys.stdin.read()
             m = re.search(r"touch (\\S+)", prompt)
             if m:
-                subprocess.run(["touch", m.group(1)])
+                if shutil.which("touch"):
+                    subprocess.run(["touch", m.group(1)])
+                else:
+                    subprocess.run(["cmd", "/c", "type", "nul", ">", m.group(1)])
             print('{"actions": []}')
         """)
         _, _, by = self.run_doctor(cfg, deep=True)

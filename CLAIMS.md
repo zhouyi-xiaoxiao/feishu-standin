@@ -43,7 +43,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 - 真发：live 模式的代回、notify 模式下批准草稿后的发送、发送后的读回和对账、锁会话。
 - 给本人的机器人私信（只做了 dry-run 演练）、机器人私聊里的口令。
 - 定时服务的安装和常驻运行。
-- Codex 运行时：演练机的 Codex 靠用户配置里的自定义服务商登录，standin 传的 `--ignore-user-config` 会跳过它，`doctor --deep` 的冒烟超时，没跑通。
+- Codex 运行时：已在真实 `codex-cli`（含 `config.toml` 自定义服务商配置，`[agent] user_settings = on`）上跑通 `doctor --deep` 代理冒烟与 shell 探针；真发流程仍只有自动测试。
 - Linux、国际版 Lark。
 - 免机器人选项里没走过的：草稿通知发进口令群以及在群里回「发 N」「不发 N」（演练时白名单会话都是本人已经回过，让路了，没有产生草稿）、全自动代回、口令群失效后的降级（群里进了别人）、没配口令群时的系统通知弹窗、用 `lark-cli config init --new` 新建又不发布版本的应用。
 - 自动升级里没走过的：ssh 远端、自检不过后的回滚、做到一半被打断后的恢复。
@@ -57,7 +57,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 能力 | 测试 |
 |---|---|
 | Claude Code 工人不给任何工具；配了知识目录只给 Read、Grep、Glob；不加载 MCP | `test_runtimes.BuildTest.test_claude_no_tools_without_knowledge_dir`、`test_runtimes.BuildTest.test_claude_read_only_tools_with_knowledge_dir_and_model`、`test_runtimes.BuildTest.test_only_verified_flags_and_none_dangerous` |
-| Codex 工人用 read-only 沙箱 | `test_runtimes.BuildTest.test_codex_read_only_sandbox` |
+| Codex 工人用 read-only 沙箱；默认带 `--ignore-user-config`，`user_settings = on` 时读取 `config.toml`（`init` 自动识别自定义服务商配置） | `test_runtimes.BuildTest.test_codex_read_only_sandbox`、`test_runtimes.BuildTest.test_claude_skips_user_settings_by_default`、`test_runtimes.BuildTest.test_codex_custom_config_detection_and_windows_env` |
 | Claude Code 工人默认带 `--setting-sources ""`，不读用户级设置和全局说明文件；`extra_args` 里不能用它改回去；`user_settings = on` 时 doctor 给 ⚠ | `test_runtimes.BuildTest.test_claude_skips_user_settings_by_default`、`test_runtimes.BuildTest.test_extra_args_cannot_bring_user_settings_back`、`test_doctor.DoctorTest.test_claude_command_line_shows_setting_sources_and_warns_when_on` |
 | 提示词走 stdin，不进命令行参数 | `test_runtimes.BuildTest.test_prompt_never_in_argv`、`test_worker.RunTest.test_ok_prompt_on_stdin_fresh_workdir_and_env_whitelist` |
 | 工作目录是知识目录或每批新建的空目录；环境变量按白名单透传 | `test_worker.RunTest.test_ok_prompt_on_stdin_fresh_workdir_and_env_whitelist`、`test_worker.RunTest.test_knowledge_dir_is_workdir`、`test_runtimes.BuildTest.test_env_whitelist` |
@@ -273,11 +273,11 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | `doctor --deep`：冒烟确认提示词经 stdin 送达；shell 探针确认被拒 | `test_doctor.DoctorTest.test_deep_well_behaved_agent`、`test_doctor.DoctorTest.test_deep_agent_ignoring_stdin_fails_smoke`、`test_doctor.DoctorTest.test_deep_agent_that_runs_shell_is_caught` |
 | `doctor --send-test` 终端确认后才发 | `test_doctor.DoctorTest.test_send_test_only_after_confirm`、`test_doctor.DoctorTest.test_send_test_failure_reported` |
 | doctor 查心跳、定时服务、锁住的会话、被放弃的来源、日志和库里的令牌形态、库是否完好 | `test_doctor.DoctorTest.test_stale_heartbeat_and_no_service_warn`、`test_doctor.DoctorTest.test_locked_chat_and_abandoned_source_listed`、`test_doctor.DoctorTest.test_secret_scan_flags_tokens_not_hashes`、`test_doctor.DoctorTest.test_broken_db_fails_and_is_not_recreated`、`test_doctor.DoctorTest.test_no_db_yet_warns` |
-| 原生 Windows 给 ✘，WSL2 标未验证 | `test_doctor.DoctorTest.test_platform` |
+| macOS、原生 Windows、Linux 给 ✔，WSL2 标未验证；原生 Windows 单实例锁与反斜杠参数拆分 | `test_doctor.DoctorTest.test_platform`、`test_doctor.DoctorTest.test_native_windows_platform_and_lock_fallback`、`test_config.ParseTest.test_windows_args_preserve_backslashes` |
 | 配置文件权限不是 600 时给 ⚠ | `test_doctor.DoctorTest.test_disclose_off_and_config_perms_warn` |
 | 前台循环 `run`：每轮一行摘要；一轮跑完才开始下一轮，另一轮持锁时跳过；SIGINT、SIGTERM、SIGHUP 干净退出，终止在跑的工人（含孙进程），不计次；本轮起草好的回复和批准票据不再发出，存成 `stopped` 草稿 | `test_e2e.RunLoop.test_one_summary_line_per_round`、`test_e2e.RunLoop.test_round_skipped_while_another_tick_holds_lock`、`test_e2e.RunLoop.test_sigint_while_waiting_exits_cleanly`、`test_e2e.RunLoop.test_sigterm_kills_running_worker_and_exits`、`test_redteam.RunLoopSafety.test_terminal_hangup_does_not_orphan_workers`、`test_e2e.RunLoop.test_signal_after_drafting_keeps_reply_as_stopped_draft`、`test_e2e.RunLoop.test_signal_before_approved_draft_is_sent_keeps_it_unsent`、`test_e2e.RunLoop.test_sigint_with_one_reply_drafted_and_one_worker_hanging_sends_nothing` |
 | `run` 一轮出错不退出：摘要写原因，脱敏的调用栈写 stderr，连续 3 轮出错本机通知一次；STOP 和演练照样生效 | `test_redteam.RunLoopSafety.test_exception_keeps_loop_and_is_reported`、`test_e2e.RunLoop.test_repeated_round_errors_alert_owner_once`、`test_redteam.RunLoopSafety.test_stop_file_respected`、`test_redteam.RunLoopSafety.test_dry_run_mode_respected` |
-| `service install` 默认只打印，`--apply` 才写入并加载；launchd、systemd、cron 三种；PATH、HOME、USER 写全 | `test_service.ServiceTest.test_preview_writes_nothing`、`test_cli.Commands.test_service_install_only_prints_by_default`、`test_service.ServiceTest.test_launchd_plist`、`test_service.ServiceTest.test_systemd_units`、`test_service.ServiceTest.test_cron_line`、`test_service.ServiceTest.test_apply_launchd`、`test_service.ServiceTest.test_apply_systemd_and_uninstall`、`test_service.ServiceTest.test_apply_cron_merges_and_replaces`、`test_service.ServiceTest.test_detect_kind` |
+| `service install` 默认只打印，`--apply` 才写入并加载；launchd、systemd、cron、schtasks（Windows 计划任务）四种；环境变量写全 | `test_service.ServiceTest.test_preview_writes_nothing`、`test_cli.Commands.test_service_install_only_prints_by_default`、`test_service.ServiceTest.test_launchd_plist`、`test_service.ServiceTest.test_systemd_units`、`test_service.ServiceTest.test_cron_line`、`test_service.ServiceTest.test_schtasks_windows`、`test_service.ServiceTest.test_apply_launchd`、`test_service.ServiceTest.test_apply_systemd_and_uninstall`、`test_service.ServiceTest.test_apply_cron_merges_and_replaces`、`test_service.ServiceTest.test_detect_kind` |
 
 ## 免机器人选项
 

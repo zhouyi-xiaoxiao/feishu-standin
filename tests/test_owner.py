@@ -89,7 +89,11 @@ class CommandTest(OwnerCase):
             msg = owner.apply_command(self.db, self.cfg, self.clock, "stop", None)
         term.assert_called_once_with(self.db)
         self.assertTrue(owner.stopped(self.cfg))
-        self.assertEqual(os.stat(self.cfg.stop_path).st_mode & 0o777, 0o600)
+        if os.name == "nt":
+            store.ensure_state_dir(self.cfg.state_dir)
+            self.assertTrue(store.win_acl_private(self.cfg.stop_path))
+        else:
+            self.assertEqual(os.stat(self.cfg.stop_path).st_mode & 0o777, 0o600)
         self.assertIn("已停", msg)
         owner.apply_command(self.db, self.cfg, self.clock, "start", None)
         self.assertFalse(owner.stopped(self.cfg))

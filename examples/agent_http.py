@@ -38,6 +38,9 @@ def fail(why):
 
 
 def main():
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure") and (s.encoding or "").lower().replace("_", "-") != "utf-8":
+            s.reconfigure(encoding="utf-8", errors="replace")
     base = os.environ.get("STANDIN_AGENT_BASE_URL", "").strip().rstrip("/")
     key = os.environ.get("STANDIN_AGENT_API_KEY", "").strip()
     model = os.environ.get("STANDIN_AGENT_MODEL", "").strip()

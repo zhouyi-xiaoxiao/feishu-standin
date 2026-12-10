@@ -88,6 +88,9 @@ def hang(step):
 
 
 def main():
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure") and (s.encoding or "").lower().replace("_", "-") != "utf-8":
+            s.reconfigure(encoding="utf-8", errors="replace")
     prompt = sys.stdin.read()
     n, step = next_step()
     calls = os.environ.get("FAKE_AGENT_CALLS")

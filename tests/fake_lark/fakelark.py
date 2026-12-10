@@ -14,11 +14,19 @@ CLI 和 tick 并发调用也不会把世界写坏。
 """
 
 import datetime
-import fcntl
-import threading
 import json
 import os
 import sys
+import threading
+import time
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 
 VERSION_DEFAULT = "1.0.100"
 
@@ -98,10 +106,12 @@ def main(argv, stdin_text, env):
 def inproc_runner(argv, stdin, env, timeout):
     """standin.lark.default_runner 的替身：只接管指向本假命令行的调用，其他照常起子进程。"""
     from standin import lark as _lark
-    if not argv or os.path.realpath(argv[0]) != os.path.realpath(SCRIPT):
+    want = os.path.normcase(os.path.realpath(SCRIPT))
+    idx = next((i for i, a in enumerate((argv or ())[:2]) if os.path.normcase(os.path.realpath(a)) == want), None)
+    if idx is None:
         return _lark.subprocess_runner(argv, stdin, env, timeout)
     try:
-        return main(argv[1:], stdin, env)
+        return main(argv[idx + 1:], stdin, env)
     except Hang:
         raise _lark.LarkTimeout()
 
@@ -660,10 +670,11 @@ HANDLERS = {
 # ---- 文件 ----
 
 _THREAD_LOCK = threading.RLock()
+_LOCK_DEPTH = {}
 
 
 class _locked:
-    """进程间用 flock，进程内的线程再加一把锁（同一个描述符上的 flock 挡不住同进程的另一个线程）。
+    """进程间用文件锁，进程内的线程再加一把锁（同一个描述符上的 flock 挡不住同进程的另一个线程）。
     锁文件的描述符缓存起来：有的机器上每次 open 都很贵。"""
 
     def __init__(self, world_path):
@@ -672,11 +683,34 @@ class _locked:
     def __enter__(self):
         _THREAD_LOCK.acquire()
         self.fd = _cached_fd(self.path, os.O_RDWR)
-        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        depth = _LOCK_DEPTH.get(self.fd, 0)
+        if depth == 0:
+            if fcntl is not None:
+                fcntl.flock(self.fd, fcntl.LOCK_EX)
+            elif msvcrt is not None:
+                if os.fstat(self.fd).st_size == 0:
+                    os.write(self.fd, b"\n")
+                while True:
+                    try:
+                        os.lseek(self.fd, 0, os.SEEK_SET)
+                        msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.01)
+        _LOCK_DEPTH[self.fd] = depth + 1
         return self
 
     def __exit__(self, *exc):
-        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        depth = _LOCK_DEPTH.get(self.fd, 1) - 1
+        if depth <= 0:
+            _LOCK_DEPTH.pop(self.fd, None)
+            if fcntl is not None:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+        else:
+            _LOCK_DEPTH[self.fd] = depth
         _THREAD_LOCK.release()
 
 
@@ -684,7 +718,13 @@ def _load(path):
     if not os.path.exists(path):
         raise FileNotFoundError(path)
     fd = _cached_fd(path, os.O_RDWR)
-    return json.loads(os.pread(fd, os.fstat(fd).st_size, 0).decode("utf-8"))
+    size = os.fstat(fd).st_size
+    if hasattr(os, "pread"):
+        raw = os.pread(fd, size, 0)
+    else:
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, size)
+    return json.loads(raw.decode("utf-8"))
 
 
 def _save(path, w):
@@ -693,7 +733,11 @@ def _save(path, w):
     data = json.dumps(w, ensure_ascii=False).encode("utf-8")
     fd = _cached_fd(path, os.O_RDWR)
     os.ftruncate(fd, 0)
-    os.pwrite(fd, data, 0)
+    if hasattr(os, "pwrite"):
+        os.pwrite(fd, data, 0)
+    else:
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, data)
 
 
 def _append(path, rec):
@@ -737,6 +781,9 @@ def close_cached():
 
 
 def script_main():
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure") and (s.encoding or "").lower().replace("_", "-") != "utf-8":
+            s.reconfigure(encoding="utf-8", errors="replace")
     stdin_text = None
     args = sys.argv[1:]
     if "--text=-" in args or any(a == "--text" and b == "-" for a, b in zip(args, args[1:])):

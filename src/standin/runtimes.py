@@ -4,16 +4,22 @@
 不管：起进程和超时（worker）、权限参数的配置校验（config.dangerous_flags）。
 """
 
-import os, re, shlex, types
+import contextlib, os, re, shlex, shutil, types
 
 # 帮助里没写清楚行为的参数一律不用；提示词走 stdin 不放 argv：进程列表里看得到 argv。
 CLAUDE_BASE = ("-p", "--output-format", "json", "--no-session-persistence", "--permission-mode", "dontAsk",
                "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}')
-CODEX_BASE = ("exec", "-", "-s", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config")
+CODEX_BASE = ("exec", "-", "-s", "read-only", "--skip-git-repo-check", "--ephemeral", "-c", "mcp_servers={}")
 KNOWLEDGE_TOOLS = "Read,Grep,Glob"  # 只读三件套；没有知识目录时一个工具都不给
-ENV_ALWAYS = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR")
+ENV_WIN = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+           "HOMEDRIVE", "HOMEPATH", "USERNAME", "PROGRAMDATA", "TEMP", "TMP", "PYTHONUTF8", "PYTHONIOENCODING")
+ENV_ALWAYS = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR") + ENV_WIN
 ENV_RUNTIME = {"claude": ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"),
-               "codex": ("OPENAI_API_KEY", "CODEX_HOME"), "command": ()}
+               "codex": ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_HOME"), "command": ()}
+_CODEX_CFG_RE = re.compile(
+    r"^\s*(model_provider|\[model_providers\b|base_url\s*=|chatgpt_base_url\s*=|responses_websockets\w*\s*=|"
+    r"wire_api\s*=|env_key\s*=|http_headers\s*=|env_http_headers\s*=|experimental_bearer_token\s*=|oss_provider\s*=)",
+    re.M)
 
 def build(cfg, workdir, out_file, dry_run=True, environ=None):
     """返回 Spec(argv, env, cwd, out_file, runtime)；env 只含白名单里实际存在的变量。dry_run 默认按演练算，宁可少做。"""
@@ -23,7 +29,7 @@ def build(cfg, workdir, out_file, dry_run=True, environ=None):
         argv += [] if a.user_settings else ["--setting-sources", ""]  # 不读用户级设置和全局说明文件（CLAUDE.md）
         argv += ["--model", a.model] if a.model else []
     elif rt == "codex":
-        argv = ["codex", *CODEX_BASE, "-C", workdir, "-o", out_file]
+        argv = ["codex", *CODEX_BASE] + ([] if a.user_settings else ["--ignore-user-config"]) + ["-C", workdir, "-o", out_file]
         argv += ["-m", a.model] if a.model else []
     else:
         argv = list(a.command)
@@ -33,6 +39,23 @@ def build(cfg, workdir, out_file, dry_run=True, environ=None):
     if rt == "command":
         env["STANDIN_DRY_RUN"] = "1" if dry_run else "0"
     return types.SimpleNamespace(argv=argv, env=env, cwd=workdir, out_file=out_file, runtime=rt)
+
+def resolve_argv(argv, env=None):
+    """Windows 上 CreateProcess 不会自动按 PATHEXT 解析 .cmd/.bat（npm 全局装的命令行都是 .cmd），先用 which 解析成完整路径。"""
+    if os.name != "nt" or not argv:
+        return list(argv)
+    exe = shutil.which(argv[0], path=(env or os.environ).get("PATH")) or shutil.which(argv[0])
+    return [exe, *argv[1:]] if exe else list(argv)
+
+def codex_custom_config(environ=None):
+    """检测 $CODEX_HOME/config.toml 是否配置了自定义服务商或传输参数（开了 --ignore-user-config 会跳过它）。"""
+    env = os.environ if environ is None else environ
+    home = env.get("CODEX_HOME") or os.path.join(env.get("USERPROFILE") or os.path.expanduser("~"), ".codex")
+    p = os.path.join(home, "config.toml")
+    with contextlib.suppress(OSError), open(p, encoding="utf-8", errors="replace") as f:
+        clean = "\n".join(ln for ln in f.read().splitlines() if not ln.lstrip().startswith("#"))
+        return p if _CODEX_CFG_RE.search(clean) else ""
+    return ""
 
 # 只认明确的文案。超时、崩溃、其他 4xx 都按普通失败算，免得一次偶发错误让整个助手停 30 分钟。
 _UNAVAILABLE = [

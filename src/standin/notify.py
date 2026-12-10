@@ -135,7 +135,7 @@ def local_fallback(cfg, text, now):
             via = argv[0]
     with contextlib.suppress(OSError):  # 兜底的兜底：连状态目录都写不了时只能放弃，调用方已经在打印错误
         if via == "file":
-            os.makedirs(cfg.state_dir, mode=0o700, exist_ok=True)
+            store.ensure_state_dir(cfg.state_dir)
             fd = os.open(cfg.alert_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as f:
                 f.write("%s %s\n" % (datetime.datetime.fromtimestamp(now, clockmod.tz(cfg.standin.timezone)).isoformat(

@@ -34,7 +34,10 @@ class Init(CliCase):
         self.assertEqual(rc, 0, out)
         cfg = config.load(self.ini_path)
         self.assertEqual((cfg.owner.name, cfg.owner.open_id, cfg.owner.bot_chat_id), ("小周", OWNER_ID, BOT_CHAT))
-        self.assertEqual(os.stat(self.ini_path).st_mode & 0o777, 0o600)
+        if os.name == "nt":
+            self.assertTrue(store.win_acl_private(self.ini_path))
+        else:
+            self.assertEqual(os.stat(self.ini_path).st_mode & 0o777, 0o600)
         self.assertTrue(os.path.exists(cfg.db_path))
         self.assertIn("下一步", out)
 

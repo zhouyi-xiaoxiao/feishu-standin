@@ -131,7 +131,10 @@ class NotifyTest(StandinTestCase):
         self.assertEqual(self.states(), ["failed"])
         with open(self.cfg.alert_path, encoding="utf-8") as f:
             self.assertIn("草稿等你定", f.read())
-        self.assertEqual(stat.S_IMODE(os.stat(self.cfg.alert_path).st_mode), 0o600)
+        if os.name == "nt":
+            self.assertTrue(store.win_acl_private(self.cfg.alert_path))
+        else:
+            self.assertEqual(stat.S_IMODE(os.stat(self.cfg.alert_path).st_mode), 0o600)
         # 日志里只有计数和类别，没有正文
         logs = ""
         for p in glob.glob(os.path.join(self.cfg.logs_dir, "*")):

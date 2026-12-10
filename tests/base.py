@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -46,6 +47,28 @@ BASE_CONFIG = {
 }
 
 
+def make_ready(tmp, name="ready"):
+    path = os.path.join(tmp, name)
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(path)
+    return path
+
+
+def wait_ready(path, timeout=20.0):
+    if hasattr(os, "mkfifo"):
+        with open(path) as f:
+            return f.readline()
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if os.path.isfile(path):
+            with open(path) as f:
+                ln = f.readline()
+            if ln:
+                return ln
+        time.sleep(0.05)
+    return ""
+
+
 class StandinTestCase(unittest.TestCase):
     use_subprocess = False
 
@@ -57,7 +80,8 @@ class StandinTestCase(unittest.TestCase):
         self.ini_path = os.path.join(self.tmp, "standin.ini")
         self.world = World.create(self.tmp, now=START)
         self.clock = clockmod.FakeClock(START)
-        env = {"HOME": self.home, "FAKE_LARK_WORLD": self.world.path, "STANDIN_CONFIG": self.ini_path,
+        env = {"HOME": self.home, "USERPROFILE": self.home, "FAKE_LARK_WORLD": self.world.path,
+               "STANDIN_CONFIG": self.ini_path,
                "FAKE_AGENT_STATE": os.path.join(self.tmp, "agent.state"),
                "FAKE_AGENT_CALLS": os.path.join(self.tmp, "agent.calls.jsonl"), "STANDIN_AUTO_UPDATE": "off"}
         self._env = mock.patch.dict(os.environ, env)
@@ -80,9 +104,13 @@ class StandinTestCase(unittest.TestCase):
     def ini_text(self, **over):
         """over 用「节__键」写，例如 reply__allow="oc_x"；值为 None 表示删掉这个键。"""
         secs = {s: dict(v) for s, v in BASE_CONFIG.items()}
-        secs["standin"]["lark_cmd"] = shlex.quote(FAKE_LARK)
+        if os.name == "nt":
+            secs["standin"]["lark_cmd"] = '"%s" "%s"' % (sys.executable, FAKE_LARK)
+            secs["agent"]["command"] = '"%s" "%s"' % (sys.executable, FAKE_AGENT)
+        else:
+            secs["standin"]["lark_cmd"] = shlex.quote(FAKE_LARK)
+            secs["agent"]["command"] = shlex.quote(FAKE_AGENT)
         secs["standin"]["state_dir"] = self.state_dir
-        secs["agent"]["command"] = shlex.quote(FAKE_AGENT)
         for k, v in over.items():
             sec, _, key = k.partition("__")
             if v is None:
@@ -101,6 +129,7 @@ class StandinTestCase(unittest.TestCase):
         with open(self.ini_path, "w", encoding="utf-8") as f:
             f.write(self.ini_text(**over))
         os.chmod(self.ini_path, 0o600)
+        store.win_restrict_acl(self.ini_path, is_dir=False)
         return configmod.load(self.ini_path)
 
     def lark(self, cfg=None):
@@ -127,4 +156,5 @@ class StandinTestCase(unittest.TestCase):
 
     def run_standin(self, *args, input=None, timeout=60, **env_extra):
         return subprocess.run([sys.executable, ENTRY] + list(args), input=input, capture_output=True,
-                              text=True, timeout=timeout, env=self.subprocess_env(**env_extra), cwd=self.tmp)
+                              text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                              env=self.subprocess_env(**env_extra), cwd=self.tmp)

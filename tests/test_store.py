@@ -34,11 +34,17 @@ class OpenTest(StandinTestCase):
         self.assertEqual(db.execute("PRAGMA auto_vacuum").fetchone()[0], 2)  # INCREMENTAL
         self.assertEqual(db.execute("PRAGMA secure_delete").fetchone()[0], 1)
         store.fix_perms(self.cfg.state_dir)
-        self.assertEqual(mode_of(self.cfg.state_dir), 0o700)
+        if os.name == "nt":
+            self.assertTrue(store.win_acl_private(self.cfg.state_dir))
+        else:
+            self.assertEqual(mode_of(self.cfg.state_dir), 0o700)
         for name in ("standin.db", "standin.db-wal", "standin.db-shm", store.MARKER):
             p = os.path.join(self.cfg.state_dir, name)
             self.assertTrue(os.path.exists(p), name)
-            self.assertEqual(mode_of(p), 0o600, name)
+            if os.name == "nt":
+                self.assertTrue(store.win_acl_private(p), name)
+            else:
+                self.assertEqual(mode_of(p), 0o600, name)
         self.assertEqual(store.installed_at(db), self.clock.now())
         db.close()
 
@@ -190,9 +196,9 @@ class LockTest(StandinTestCase):
                 print("BUSY")
         """ % (SRC, self.state_dir))
         with store.tick_lock(self.state_dir):
-            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(out.stdout.strip(), "BUSY")
-        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(out.stdout.strip(), "GOT")
 
 
@@ -219,8 +225,12 @@ class TextAndLogTest(StandinTestCase):
     def test_log_event_has_no_text_and_is_private(self):
         path = store.log_event(self.state_dir, self.clock.now(), "send", chat="oc_fake_x", hash="h", length=3,
                                code="ok")
-        self.assertEqual(mode_of(path), 0o600)
-        with open(path) as f:
+        if os.name == "nt":
+            store.ensure_state_dir(self.state_dir)
+            self.assertTrue(store.win_acl_private(path))
+        else:
+            self.assertEqual(mode_of(path), 0o600)
+        with open(path, encoding="utf-8") as f:
             rec = json.loads(f.readline())
         self.assertEqual(rec["event"], "send")
         self.assertEqual(rec["length"], 3)

@@ -7,7 +7,7 @@
 
 import argparse, contextlib, datetime, glob, json, os, shlex, shutil, sys
 
-from . import __version__, clock as clockmod, config, doctor, loop, outbox, owner, scan, service, store, update, worker
+from . import __version__, clock as clockmod, config, doctor, loop, outbox, owner, runtimes, scan, service, store, update, worker
 from .lark import READ_SCOPES, SEARCH_SCOPE, SEND_SCOPES, Lark, identity, missing_scopes, paginate, scopes_for, user_identity
 
 DRAFT_STATES = {"open": "待定", "sent": "已发", "failed": "发送失败", "dropped": "已丢弃", "expired": "已过期"}
@@ -35,9 +35,6 @@ def main(argv=None):
         print("".join("⚠ %s\n" % w for w in cfg.warnings), end="", file=sys.stderr)  # 不混进要解析的 stdout
         return globals()["cmd_" + a.cmd.replace("-", "_")](a, cfg, clock)
     except config.ConfigError as e:
-        if a.cmd == "doctor" and sys.platform.startswith("win"):
-            return doctor.render([doctor._platform(None, None, clock), doctor.Check("配置", doctor.FAIL, str(e))],
-                                 as_json=a.json)
         print("配置有问题：%s" % e)
         return 2
     except store.StoreError as e:
@@ -56,6 +53,7 @@ def _parser():
     for k in ("name", "runtime", "command", "lark-cmd", "profile", "state-dir", "bot-chat", "control-chat", "send-hours",
               "quiet-hours", "timezone", "language"):
         i.add_argument("--" + k)
+    i.add_argument("--user-settings", choices=("on", "off"), help="工人是否读取用户级设置（例如 Codex 的 config.toml）")
     i.add_argument("--yes", action="store_true", help="不问，缺的用默认值")
     i.add_argument("--no-bot", action="store_true", help="免机器人选项：不开机器人、不发版本，只用你本人的身份（全自动要配口令群）")
     for name, hlp, flags in (("doctor", "自检", ("--deep", "--json", "--send-test")), ("chats", "列最近 50 个私聊（--all 最多 500 个）；--groups 改列群", ("--all", "--groups")),
@@ -105,7 +103,7 @@ def cmd_init(a, path, clock):
     lark_cmd = _ask(a, "lark-cmd", "飞书命令行", "lark-cli")
     profile = _ask(a, "profile", "lark-cli 的 profile 名（%s）" % ("回车用命令行当前默认的" if off else  # 免机器人：用已登录的那个
                    "--profile \"\" 表示用命令行当前默认的"), "" if off else "standin")
-    lk = Lark(shlex.split(lark_cmd), profile, 30)
+    lk = Lark(config.split_args(lark_cmd), profile, 30)
     ver = lk.version()
     if ver is None and lk.version_error == "timeout":
         raise Refused("飞书命令行「%s」%d 秒没有返回（不是找不到）。\n修法：%s" % (lark_cmd, lk.timeout_s, doctor.SLOW_FIX.split("；")[0]))
@@ -136,12 +134,18 @@ def cmd_init(a, path, clock):
         if not vals[("agent", "command")]:
             raise Refused("runtime = command 要写命令。修法：加 --command \"python3 /绝对路径/examples/agent_http.py\" 之类，"
                           "或装好 claude、codex 之一后用 --runtime 指定")
+    codex_cfg = vals[("agent", "runtime")] == "codex" and runtimes.codex_custom_config()
+    if a.user_settings:
+        vals[("agent", "user_settings")] = a.user_settings
+    elif codex_cfg:
+        vals[("agent", "user_settings")] = "on"
     vals.update({("standin", k): getattr(a, k) for k in ("state_dir", "timezone", "language") if getattr(a, k)})
     vals.update({("reply", "groups"): "ignore"} if off else {})
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(os.path.abspath(path)), mode=0o700, exist_ok=True)
         shutil.copyfile(os.path.join(ROOT, "examples", "standin.ini"), path)
     os.chmod(path, 0o600)
+    store.win_restrict_acl(path, is_dir=False, force=True)
     for (sec, key), v in vals.items():
         config.update_key(path, sec, key, v)
     cfg = config.load(path)
@@ -150,6 +154,8 @@ def cmd_init(a, path, clock):
     print("已写入 %s（权限 600）。飞书命令行 %s，身份 %s，%s。" % (
         path, ".".join(map(str, ver)), open_id, "机器人私聊 %s（%s）" % (bot, how) if bot else NO_BOT + (
             "，口令群 %s（核对通过）" % ctl if ctl else "：通知走本机，停、开、批准用命令行；要全自动先配口令群")))
+    if codex_cfg and vals.get(("agent", "user_settings")) == "on":
+        print("检测到 Codex 配置文件含自定义服务商或连接设置，已自动写入 [agent] user_settings = on。")
     print("下一步：./standin doctor → ./standin chats → ./standin allow 名字 → ./standin tick --verbose" + (
         " → ./standin drafts" if off else ""))
     return 0

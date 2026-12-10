@@ -73,7 +73,8 @@ class AgentHttp(unittest.TestCase):
         e.update(NO_PROXY="*", STANDIN_AGENT_BASE_URL="http://127.0.0.1:%d/v1/" % self.srv.server_address[1],
                  STANDIN_AGENT_API_KEY=KEY, STANDIN_AGENT_MODEL="fake-model", STANDIN_AGENT_TIMEOUT_S="10")
         e.update(env)
-        p = subprocess.run([sys.executable, SCRIPT], input="提示词正文", capture_output=True, text=True, env=e, timeout=30)
+        p = subprocess.run([sys.executable, SCRIPT], input="提示词正文", capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", env=e, timeout=30)
         self.assertNotIn(KEY, p.stdout + p.stderr)
         self.assertNotIn("提示词正文", p.stderr)
         return p

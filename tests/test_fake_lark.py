@@ -343,8 +343,9 @@ class PathParityTest(StandinTestCase):
                 if mode == "inproc":
                     outs.append(fakelark.main(argv, stdin, env))
                 else:
-                    p = subprocess.run([FAKE_LARK] + argv, input=stdin or "", capture_output=True, text=True,
-                                       env=env, timeout=30)
+                    cmd = [sys.executable, FAKE_LARK] if os.name == "nt" else [FAKE_LARK]
+                    p = subprocess.run(cmd + argv, input=stdin or "", capture_output=True, text=True,
+                                       encoding="utf-8", errors="replace", env=env, timeout=30)
                     outs.append((p.returncode, p.stdout, p.stderr))
             world = w.load()
             results[mode] = (outs, world, w.calls())

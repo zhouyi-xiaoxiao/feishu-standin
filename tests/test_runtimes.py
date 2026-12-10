@@ -9,7 +9,7 @@ from standin import config, runtimes
 
 CLAUDE_FLAGS = {"-p", "--output-format", "--no-session-persistence", "--permission-mode", "--strict-mcp-config",
                 "--mcp-config", "--tools", "--model", "--setting-sources"}
-CODEX_FLAGS = {"-", "-s", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-C", "-o", "-m"}
+CODEX_FLAGS = {"-", "-s", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-c", "-C", "-o", "-m"}
 
 ENV = {"PATH": "/usr/bin:/bin", "HOME": "/h/fake", "USER": "fake", "LANG": "C.UTF-8",
        "ANTHROPIC_API_KEY": "fake-a", "OPENAI_API_KEY": "fake-o", "CODEX_HOME": "/h/fake/.codex",
@@ -48,6 +48,7 @@ class BuildTest(StandinTestCase):
         a = spec.argv
         self.assertEqual(a[:3], ["codex", "exec", "-"])
         self.assertEqual(a[a.index("-s") + 1], "read-only")
+        self.assertEqual(a[a.index("-c") + 1], "mcp_servers={}")
         self.assertEqual(a[a.index("-C") + 1], "/tmp/w")
         self.assertEqual(a[a.index("-o") + 1], "/tmp/o/last.txt")
         self.assertEqual(a[a.index("-m") + 1], "m-fake")
@@ -70,6 +71,25 @@ class BuildTest(StandinTestCase):
         self.assertNotIn("--setting-sources", spec.argv)
         spec = runtimes.build(self.cfg(agent__runtime="codex"), "/tmp/w", "/tmp/o", environ=ENV)
         self.assertNotIn("--setting-sources", spec.argv)
+        self.assertIn("--ignore-user-config", spec.argv)
+        spec_on = runtimes.build(self.cfg(agent__runtime="codex", agent__user_settings="on"), "/tmp/w", "/tmp/o", environ=ENV)
+        self.assertNotIn("--ignore-user-config", spec_on.argv)
+        self.assertEqual(spec_on.argv[spec_on.argv.index("-s") + 1], "read-only")
+
+    def test_codex_custom_config_detection_and_windows_env(self):
+        chome = os.path.join(self.tmp, "codex-home")
+        os.makedirs(chome)
+        self.assertEqual(runtimes.codex_custom_config({"CODEX_HOME": chome}), "")
+        cpath = os.path.join(chome, "config.toml")
+        with open(cpath, "w", encoding="utf-8") as f:
+            f.write('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://api.example.com/v1"\n')
+        self.assertEqual(runtimes.codex_custom_config({"CODEX_HOME": chome}), cpath)
+        wenv = dict(ENV, SYSTEMROOT="C:\\Windows", APPDATA="D:\\appdata", OPENAI_BASE_URL="https://api.example.com/v1")
+        env = runtimes.build(self.cfg(agent__runtime="codex"), "/tmp/w", "/tmp/o", environ=wenv).env
+        self.assertIn("SYSTEMROOT", env)
+        self.assertIn("APPDATA", env)
+        self.assertEqual(env["OPENAI_BASE_URL"], "https://api.example.com/v1")
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
 
     def test_extra_args_cannot_bring_user_settings_back(self):
         for bad in ("--setting-sources user", "--setting-sources=user,project", "--setting-sources ''"):

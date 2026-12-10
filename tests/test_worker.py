@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
-from base import FAKE_AGENT, START, StandinTestCase
+from base import FAKE_AGENT, START, StandinTestCase, make_ready, wait_ready
 from standin import store, worker
 from world import OWNER_ID
 
@@ -37,6 +37,8 @@ def block_lines(prompt, name):
 
 def gone(pid):
     """进程不在了，或者只剩僵尸（已经死了，等收尸）。"""
+    if os.name == "nt":
+        return not worker.group_alive(pid)
     st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return st == "" or st[0] in "ZE"
 
@@ -360,16 +362,14 @@ class RunTest(StandinTestCase):
             self.assertTrue(all(gone(int(x)) for x in f.read().split()))
 
     def test_stop_terminates_running_worker(self):
-        fifo = os.path.join(self.tmp, "ready")
-        os.mkfifo(fifo)
+        fifo = make_ready(self.tmp, "ready")
         self.script({"mode": "hang", "ready_fifo": fifo})
         out = {}
         t = threading.Thread(target=lambda: out.update(r=self.run_batch()))  # 线程里用不了这个连接，工人自己开
         t.start()
         guard = threading.Timer(20, lambda: open(fifo, "w").close())  # 工人没起来时别让测试卡死
         guard.start()
-        with open(fifo) as f:
-            self.assertEqual(f.readline(), "ready\n")
+        self.assertEqual(wait_ready(fifo), "ready\n")
         guard.cancel()
         self.assertEqual(worker.terminate_running(self.db), 1)
         t.join(30)
@@ -396,7 +396,11 @@ class RealRuntimeShapeTest(StandinTestCase):
         self.bin = os.path.join(self.tmp, "bin")
         os.makedirs(self.bin)
         for name in ("claude", "codex"):
-            os.symlink(FAKE_AGENT, os.path.join(self.bin, name))
+            if os.name == "nt":
+                with open(os.path.join(self.bin, name + ".cmd"), "w", encoding="utf-8") as f:
+                    f.write('@echo off\n"%s" "%s" %%*\n' % (os.sys.executable, FAKE_AGENT))
+            else:
+                os.symlink(FAKE_AGENT, os.path.join(self.bin, name))
         os.environ["PATH"] = self.bin + os.pathsep + os.environ.get("PATH", "")
         self.batch = make_batch([msg(1)])
 

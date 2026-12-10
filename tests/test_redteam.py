@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+import unittest
 from unittest import mock
 
 from standin import cli, config, doctor, gate, lark as larkmod, loop, outbox, runtimes, store, worker
@@ -536,6 +537,7 @@ class RunLoopSafety(Base):
         self.assertEqual((rc, out.count("出错")), (0, 3))
         self.assertIn("库里某列是空的", out + err.getvalue(), "只打印了异常类型名，原因和调用栈都丢了")
 
+    @unittest.skipIf(not hasattr(signal, "SIGHUP"), "POSIX SIGHUP terminal hangup test")
     def test_terminal_hangup_does_not_orphan_workers(self):
         # 前台跑着时关掉终端（SIGHUP）：工人在自己的进程组里，主进程直接死掉的话它们会一直挂着
         fifo, pid_file = os.path.join(self.tmp, "ready"), os.path.join(self.tmp, "pids")

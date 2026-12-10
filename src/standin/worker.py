@@ -9,6 +9,7 @@ import contextlib, datetime, functools, json, os, re, secrets, shutil, signal, s
 from . import clock as clockmod, lark, runtimes, store
 
 KILL_GRACE_S = 10
+SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 CONTEXT_MSGS, MSG_CLIP, PROFILE_CLIP, NOTES_CLIP, OUT_CLIP = 20, 1500, 1500, 800, 1_000_000  # 失控的输出只看末尾
 _SEPS = {c: "\\u%04x" % c for c in (0x85, 0x2028, 0x2029)}  # json.dumps 不转义、str.splitlines 却会断行的字符
 PROMPT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
@@ -165,12 +166,34 @@ def run_batch(cfg, db, clock, batch, prompt):
         if conn is not db:
             conn.close()
 
+def popen_group_kw():
+    return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)} if os.name == "nt" else {"start_new_session": True}
+
+def group_alive(pgid):
+    if pgid is None or int(pgid) <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, int(pgid))
+        if not h:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259)
+        finally:
+            k32.CloseHandle(h)
+    with contextlib.suppress(ProcessLookupError, PermissionError, ValueError, OSError):
+        return os.killpg(int(pgid), 0) is None
+    return False
+
 def _spawn_and_wait(cfg, db, spec, prompt, run_id):
     res = types.SimpleNamespace(outcome=None, actions=None, error="", exit=None, duration=0.0, stderr_head="",
                           run_id=run_id, started=True, counts_attempt=False, stdout="", stderr="")
     try:
-        proc = subprocess.Popen(spec.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, cwd=spec.cwd, env=spec.env, start_new_session=True)
+        proc = subprocess.Popen(runtimes.resolve_argv(spec.argv, spec.env), stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=spec.cwd, env=spec.env,
+                                **popen_group_kw())
     except (OSError, ValueError) as e:
         res.outcome, res.error, res.started = "spawn_failed", type(e).__name__, False
         return res
@@ -184,15 +207,24 @@ def _spawn_and_wait(cfg, db, spec, prompt, run_id):
         try:
             out, err = proc.communicate(timeout=KILL_GRACE_S)
         except subprocess.TimeoutExpired:  # 不理 SIGTERM，或孙进程拿着管道不放
-            _killpg(proc.pid, signal.SIGKILL)
+            _killpg(proc.pid, SIGKILL)
             out, err = proc.communicate()
-    _killpg(proc.pid, signal.SIGKILL)  # 工人自己退出了，它派生的进程也不许留下
+    _killpg(proc.pid, SIGKILL)  # 工人自己退出了，它派生的进程也不许留下
     res.exit = proc.returncode
     res.stdout, res.stderr = out.decode("utf-8", "replace")[-OUT_CLIP:], err.decode("utf-8", "replace")
     return res
 
-def _killpg(pgid, sig):
-    with contextlib.suppress(ProcessLookupError, PermissionError):
+def _killpg(pgid, sig=signal.SIGTERM):
+    if os.name == "nt":
+        if not pgid or int(pgid) <= 0:
+            return False
+        alive = group_alive(pgid)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            r = subprocess.run(["taskkill", "/PID", str(int(pgid)), "/T", "/F"], capture_output=True,
+                               timeout=10, stdin=subprocess.DEVNULL)
+            return alive or r.returncode == 0
+        return False
+    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
         return os.killpg(pgid, sig) is None
     return False
 

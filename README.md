@@ -4,7 +4,7 @@
 
 你不在的时候，它以你本人的飞书身份读白名单里的一对一私聊，交给你配置的 AI 服务起草回复，回复过了一道写在代码里的发送闸门才会发出。已经有飞书命令行登录的话，可以不开机器人、不发布应用，只用这个登录好的你本人身份。
 
-版本 0.2.2。Python 3.9 以上，只用标准库，免安装。支持 macOS 和 Linux。
+版本 0.2.2。Python 3.9 以上，只用标准库，免安装。支持 macOS、Windows 和 Linux。
 
 ## 它不是什么
 
@@ -20,11 +20,13 @@
 - **只回白名单里的一对一私聊。** 白名单外的私聊和群里 @你，只私信告诉你「谁找你、说了什么」，不起代理；它们默认每 5 分钟才读一次（`[reply] others_interval_s = 300`，0 表示每轮都读），白名单会话和机器人私聊（免机器人时是口令群）每轮都读。
 - **旁听群只转告、不发言。** 配好的群默认每 5 分钟读一次，新消息只转告你，不进消息表，也不会往群里回复。
 - **你本人说过话就让路。** 派代理前看一次，发送前再现读一次会话；你在对方消息之后说过任何话，这条就不回了。先后按每条消息的顺序号（`message_position`）比，同一分钟里的也分得清。
-- **Claude Code 工人不读你的全局说明。** 默认带 `--setting-sources ""`，工人看不到你的用户级设置和 CLAUDE.md（`[agent] user_settings = off`；改成 `on` 时 `doctor` 给 ⚠）。
+- **用户级设置默认隔离，按需打开。** Claude Code 默认带 `--setting-sources ""`，Codex 默认带 `--ignore-user-config`；若靠 `settings.json` 或 `~/.codex/config.toml` 配置自定义模型服务商或连接参数，设 `[agent] user_settings = on`（`init --runtime codex` 检测到此类配置时会自动设为 `on`，Codex 的 `-s read-only` 只读沙箱仍强制生效，`doctor` 给 ⚠ 提醒）。
 - **一条消息最多一条回复。** 先把「要发」写进本地库再发；结果不明就锁住这个会话、读回核对，绝不自动重发。
 - **身份声明由代码加。** 每条代回前面加「我是小周的 AI 助手，先替小周回一下：」，不靠模型自觉。
 
 ## 上手
+
+**直接交给 Codex 帮你装（macOS / Windows 都支持）：** 仓库根目录自带 [AGENTS.md](AGENTS.md)。你可以直接把仓库地址 `https://github.com/zhouyi-xiaoxiao/feishu-standin` 发给你的 Codex，说一句「照这个仓库的 AGENTS.md 帮我在本机装好并演练一轮」——它会自动检查环境、把 Codex 自己配成代回运行时（含自定义服务商 `config.toml` 自动兼容），并在默认的演练模式（零外发）下带你跑通自检和起草。
 
 两条路，选一条。只想先试用的，走免机器人这条，不需要发布应用。
 
@@ -39,14 +41,16 @@
 ### 0. 准备（两条路都要）
 
 - Python 3.9 以上；Node.js 和 npm（装飞书命令行用）。
-- 一个 AI 服务：任意能从标准输入读提示词、往标准输出写一个 JSON 的命令行程序都行（`runtime = command`，约定见 [docs/HOW-IT-WORKS.zh.md](docs/HOW-IT-WORKS.zh.md)）。`examples/agent_http.py` 可以直接接任意 OpenAI 兼容的 chat completions 接口，配法写在它的开头。另有两个内置预设 `claude`、`codex`，只是省得自己拼命令行：本机装好并登录了对应的命令行就能用（`claude` 预设在真实环境里验证过；`codex` 只有自动测试，装好后先跑 `./standin doctor --deep`）。
+- 一个 AI 服务：任意能从标准输入读提示词、往标准输出写一个 JSON 的命令行程序都行（`runtime = command`，约定见 [docs/HOW-IT-WORKS.zh.md](docs/HOW-IT-WORKS.zh.md)）。`examples/agent_http.py` 可以直接接任意 OpenAI 兼容的 chat completions 接口，配法写在它的开头。另有两个内置预设 `claude`、`codex`，只是省得自己拼命令行：本机装好并登录了对应的命令行就能用（两个预设都在真实命令行上跑通了 `doctor --deep`；Codex 若靠 `~/.codex/config.toml` 配自定义服务商，`init --runtime codex` 会自动开启 `user_settings = on`）。
 - 飞书命令行 1.0.100 或更高。建议全局安装并固定版本，不要依赖 npx 的缓存：
 
 ```bash
 npm i -g @larksuite/cli@1.0.100
 git clone https://github.com/zhouyi-xiaoxiao/feishu-standin.git && cd feishu-standin
-./standin --version
+./standin --version          # Windows（PowerShell 或 CMD）用 .\standin.cmd --version 或 python standin --version
 ```
+
+下文在 macOS / Linux / Git Bash / WSL2 下写 `./standin`；在原生 Windows 的 PowerShell 或 CMD 下把 `./standin` 换成 `.\standin.cmd`（或 `python standin`）即可，所有子命令和参数完全一致。
 
 用 `git clone` 装的会自动跟上新版本（见下面「自动升级」）；下载压缩包装的不会。
 
@@ -117,9 +121,9 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 ### 3. 常驻（两条路一样）
 
 ```bash
-./standin service install          # 只打印要写的内容，什么都不动；macOS 用 launchd，Linux 有 systemd 就用用户定时器
-./standin service install --apply  # 确认后才写入并加载
-./standin service install --cron   # 没有 systemd 时用 cron
+./standin service install          # 只打印要写的内容，什么都不动；macOS 用 launchd，Windows 用计划任务 schtasks，Linux 优先用 systemd
+./standin service install --apply  # 确认后才写入并加载（Windows 下优先通过 pythonw.exe 无黑框后台运行）
+./standin service install --cron   # Linux 没有 systemd 时用 cron
 ./standin status                   # 模式、上一轮时间、下一次读白名单外私聊和 @我 的时间、锁住的会话、待处理数、令牌状态、自动升级
 ```
 

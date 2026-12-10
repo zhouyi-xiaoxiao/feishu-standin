@@ -5,7 +5,7 @@
 不管：每一步的细节（都在各自模块里）。tick 是全系统唯一的发送者，工人只交回 JSON。
 """
 
-import contextlib, datetime, json, os, signal, sqlite3, sys, threading, time, traceback, types
+import contextlib, datetime, json, os, signal, sqlite3, subprocess, sys, threading, time, traceback, types
 from concurrent.futures import ThreadPoolExecutor
 
 from . import __version__, clock as clockmod, config, doctor, gate, notify, outbox, owner, scan, store, update, worker
@@ -30,10 +30,15 @@ def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel
             stats["busy"] = True
         return 0
 
-def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec=lambda argv: os.execv(argv[0], argv)):
+def _default_reexec(argv):
+    if os.name == "nt":
+        raise SystemExit(subprocess.call(argv))
+    os.execv(argv[0], argv)
+
+def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec=_default_reexec):
     """前台循环：每 tick_interval_s 开始一轮（上一轮没跑完就等它跑完，不叠加），每轮打印一行摘要。
-    收到 SIGINT、SIGTERM、SIGHUP（关终端）：不再起新工人，终止在跑的（不计次），起草好的不发、存草稿（stopped），收尾后退出码 0。
-    这一轮自动升级了：本轮结束后用 os.execv 换成新代码重新执行自己。rounds、reexec 只给测试用。"""
+    收到 SIGINT、SIGTERM、SIGHUP/SIGBREAK：不再起新工人，终止在跑的（不计次），起草好的不发、存草稿（stopped），收尾后退出码 0。
+    这一轮自动升级了：本轮结束后换成新代码重新执行自己。rounds、reexec 只给测试用。"""
     clock, out = clock or clockmod.SystemClock(), out or sys.stdout
     try:
         config.require_ready(cfg)
@@ -42,7 +47,8 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec
         return 2
     lark, cancel, n, errs, stats, moved = lark or Lark.from_config(cfg), threading.Event(), 0, 0, {}, False
     handler = lambda signum, frame: cancel.set()  # noqa: E731  只置位；终止工人在主循环里做，不在信号处理里碰库
-    old = {s: signal.signal(s, handler) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    sigs = tuple(getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name))
+    old = {s: signal.signal(s, handler) for s in sigs}
     out.write("前台运行：每 %d 秒一轮，Ctrl-C 或 SIGTERM 退出\n" % cfg.standin.tick_interval_s)
     out.flush()
     try:
@@ -88,7 +94,7 @@ def _wait_round(cfg, clock, th, cancel):
         if cancel.is_set() and th.is_alive():
             term_at = term_at or time.monotonic()
             _signal_workers(cfg, clock, signal.SIGTERM if time.monotonic() - term_at < worker.KILL_GRACE_S
-                            else signal.SIGKILL)
+                            else worker.SIGKILL)
 
 def _signal_workers(cfg, clock, sig):
     """和 ./standin stop 一样另开一个库连接去终止：本轮的连接在跑 tick 的线程里，不能跨线程用。"""

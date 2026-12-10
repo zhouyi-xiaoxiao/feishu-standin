@@ -107,6 +107,13 @@ class ParseTest(StandinTestCase):
         cfg = config.parse_text("[standin]\nlark_cmd = npx --no-install @larksuite/cli\n", "t.ini")
         self.assertEqual(cfg.standin.lark_cmd, ("npx", "--no-install", "@larksuite/cli"))
 
+    def test_windows_args_preserve_backslashes(self):
+        got = config.split_args(r'"D:\Program Files\Python312\python.exe" D:\tools\lark-cli.cmd --dir "D:\my dir\\" --q "a\"b" --d "x""y" --flag ""', win=True)
+        self.assertEqual(got, (r"D:\Program Files\Python312\python.exe", r"D:\tools\lark-cli.cmd", "--dir",
+                               "D:\\my dir\\", "--q", 'a"b', "--d", 'x"y', "--flag", ""))
+        with self.assertRaises(ValueError):
+            config.split_args(r'"D:\unclosed\path', win=True)
+
 
 class RefuseToStartTest(StandinTestCase):
     """这些组合一律拒绝启动。"""
@@ -124,9 +131,17 @@ class RefuseToStartTest(StandinTestCase):
         notes = os.path.join(self.home, "notes")
         os.makedirs(notes)
         link = os.path.join(self.tmp, "home-link")
-        os.symlink(self.home, link)
-        for bad in ("/", "~", self.home, self.home + "/", link, os.path.dirname(self.home), "~/.standin",
-                    "~/notes/.."):
+        made_link = False
+        try:
+            os.symlink(self.home, link)
+            made_link = True
+        except OSError:
+            pass
+        root = os.path.splitdrive(self.home)[0] + os.sep if os.name == "nt" else "/"
+        bads = [root, "~", self.home, self.home + os.sep, os.path.dirname(self.home), "~/.standin", "~/notes/.."]
+        if made_link:
+            bads.append(link)
+        for bad in bads:
             with self.subTest(dir=bad):
                 with self.assertRaises(config.ConfigError):
                     config.parse_text("[agent]\nknowledge_dir = %s\n" % bad, "t.ini")
@@ -198,7 +213,7 @@ class FileHelpersTest(StandinTestCase):
 
     def test_update_key_keeps_comments(self):
         path = os.path.join(self.tmp, "u.ini")
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write("; 头注释\n[reply]\n; 白名单\nallow = oc_a\n  oc_b\nothers = notify\n\n[agent]\nruntime = claude\n")
         config.update_key(path, "reply", "allow", "oc_a, oc_c")
         config.update_key(path, "agent", "model", "m1")
@@ -212,7 +227,11 @@ class FileHelpersTest(StandinTestCase):
         self.assertEqual(cfg.reply.others, "notify")
         self.assertEqual(cfg.agent.model, "m1")
         self.assertEqual(cfg.owner.name, "小周")
-        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        if os.name == "nt":
+            from standin import store
+            self.assertTrue(store.win_acl_private(path))
+        else:
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
         with self.assertRaises(ValueError):
             config.update_key(path, "reply", "allow", "a\nb")
 

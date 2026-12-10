@@ -3,7 +3,9 @@
 import io
 import os
 import plistlib
+import shlex
 import sys
+import unittest
 from unittest import mock
 
 from base import StandinTestCase
@@ -60,7 +62,7 @@ class ServiceTest(StandinTestCase):
         d = os.path.join(self.home, ".config", "systemd", "user")
         svc, timer = files[os.path.join(d, "standin.service")], files[os.path.join(d, "standin.timer")]
         self.assertIn('Environment="PATH=/opt/my tools/bin:/usr/bin"', svc)
-        self.assertIn("Environment=HOME=%s" % self.home, svc)
+        self.assertIn("Environment=%s" % service._sd_quote("HOME=" + self.home), svc)
         self.assertIn("Environment=USER=xiaozhou", svc)
         self.assertIn("Type=oneshot", svc)
         self.assertIn("ExecStart=/usr/bin/python3 /opt/feishu-standin/standin --config", svc)
@@ -77,7 +79,7 @@ class ServiceTest(StandinTestCase):
         [(target, line)] = self.render("cron")
         self.assertEqual(target, "crontab")
         self.assertTrue(line.startswith("* * * * * "))
-        for part in ("PATH=/opt/tools/bin:/usr/bin:/bin", "HOME=" + self.home, "USER=xiaozhou",
+        for part in ("PATH=/opt/tools/bin:/usr/bin:/bin", "HOME=" + shlex.quote(self.home), "USER=xiaozhou",
                      "/usr/bin/python3 /opt/feishu-standin/standin --config", " tick >> "):
             self.assertIn(part, line)
         self.assertTrue(line.endswith("# feishu-standin " + self.cfg.path))
@@ -95,6 +97,8 @@ class ServiceTest(StandinTestCase):
             self.render("windows-task")
 
     def test_detect_kind(self):
+        with mock.patch.object(service.sys, "platform", "win32"):
+            self.assertEqual(service.detect_kind(), "schtasks")
         with mock.patch.object(service.sys, "platform", "darwin"):
             self.assertEqual(service.detect_kind(), "launchd")
         with mock.patch.object(service.sys, "platform", "linux"):
@@ -102,6 +106,23 @@ class ServiceTest(StandinTestCase):
                 self.assertEqual(service.detect_kind(), "systemd")
             with mock.patch.object(service.shutil, "which", return_value=None):
                 self.assertEqual(service.detect_kind(), "cron")
+
+    def test_schtasks_windows(self):
+        env_with_secret = dict(self.env, OPENAI_API_KEY="fake-secret-do-not-persist")
+        [(path, content)] = service.render(self.cfg, "schtasks", "/opt/feishu-standin/standin", "/usr/bin/python3", env_with_secret)
+        self.assertTrue(path.endswith("service_tick.py"))
+        self.assertIn("CREATE_NO_WINDOW", content)
+        self.assertNotIn("fake-secret-do-not-persist", content)
+        self.assertEqual(service.install(self.cfg, "schtasks", apply=True, out=io.StringIO(), environ=self.env), 0)
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual(self.sys.calls[0][0][:8],
+                         ["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "1", "/TN"])
+        with mock.patch.object(service, "detect_kind", return_value="schtasks"):
+            self.assertTrue(service.installed(self.cfg))
+        self.sys.calls.clear()
+        self.assertEqual(service.uninstall(self.cfg, "schtasks", apply=True, out=io.StringIO(), environ=self.env), 0)
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.sys.calls[0][0], ["schtasks", "/Delete", "/F", "/TN", "feishu-standin"])
 
     def test_preview_writes_nothing(self):
         for kind in service.KINDS:
@@ -112,6 +133,7 @@ class ServiceTest(StandinTestCase):
         self.assertFalse(os.path.exists(os.path.join(self.home, "Library")))
         self.assertFalse(os.path.exists(os.path.join(self.home, ".config")))
 
+    @unittest.skipIf(not hasattr(os, "getuid"), "launchd uses POSIX getuid")
     def test_apply_launchd(self):
         out = io.StringIO()
         self.assertEqual(service.install(self.cfg, "launchd", apply=True, out=out, environ=self.env), 0)
@@ -122,6 +144,7 @@ class ServiceTest(StandinTestCase):
         self.assertEqual(argvs[0][:2], ["launchctl", "bootout"])
         self.assertEqual(argvs[1], ["launchctl", "bootstrap", "gui/%d" % os.getuid(), path])
 
+    @unittest.skipIf(not hasattr(os, "getuid"), "launchd uses POSIX getuid")
     def test_apply_launchd_failure_returns_1(self):
         self.sys.fail.add("launchctl bootstrap")
         out = io.StringIO()
@@ -161,4 +184,4 @@ class ServiceTest(StandinTestCase):
         self.assertEqual(service.install(self.cfg, "cron", apply=True, out=io.StringIO(), environ=self.env), 0)
         mine = service.render(self.cfg, "cron", service.ENTRY, sys.executable, self.env)[0][1]
         self.assertEqual(self.sys.crontab.splitlines(), [mine])
-        self.assertIn("/standin --config", mine)
+        self.assertIn("%s --config" % shlex.quote(service.ENTRY), mine)

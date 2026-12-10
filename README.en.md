@@ -4,7 +4,7 @@
 
 While you are away, it reads the one-to-one Feishu chats on your allowlist as you, asks the AI service you configure to draft replies, and sends a reply only after it passes a send gate written in code. If you already have a Feishu CLI login, it can run without a bot and without publishing an app, using only that logged-in identity of yours.
 
-Version 0.2.2. Python 3.9+, standard library only, no install step. macOS and Linux.
+Version 0.2.2. Python 3.9+, standard library only, no install step. macOS, Windows and Linux.
 
 ## What it is not
 
@@ -20,11 +20,13 @@ Version 0.2.2. Python 3.9+, standard library only, no install step. macOS and Li
 - **Allowlisted one-to-one chats only.** Other private chats and group @mentions only produce a note to you ("who, and what they said"); no agent is started. They are read every 5 minutes by default (`[reply] others_interval_s = 300`; 0 reads them every round); allowlisted chats and the bot chat (without a bot: the command group) are read every round.
 - **Watched groups only forward notices.** Configured groups are read every 5 minutes by default; new messages are forwarded to you, not stored in the message table, and never answered in the group.
 - **It steps aside once you have spoken.** It checks before starting the agent and re-reads the chat right before sending; if you said anything after the incoming message, it does not reply. Order is decided by each message's position number (`message_position`), so messages within the same minute are told apart.
-- **The Claude Code worker does not read your global instructions.** It runs with `--setting-sources ""` by default, so it sees neither your user-level settings nor your CLAUDE.md (`[agent] user_settings = off`; `doctor` warns when it is `on`).
+- **User-level settings are isolated by default, opt-in when needed.** Claude Code runs with `--setting-sources ""` and Codex with `--ignore-user-config` by default (`[agent] user_settings = off`). If you configure a custom model provider or transport settings via `settings.json` or `~/.codex/config.toml`, set `[agent] user_settings = on` (`init --runtime codex` enables this automatically when detected; Codex's `-s read-only` sandbox remains enforced, and `doctor` shows a ⚠ reminder).
 - **At most one reply per incoming message.** It records the intent locally before sending. If the outcome is unclear, it locks the chat and reads back to reconcile. It never resends automatically.
 - **The AI disclosure is added by code.** Each reply starts with a disclosure such as "This is Xiaozhou's AI assistant, replying for Xiaozhou:", independent of the model.
 
 ## Setup
+
+**Let Codex set it up for you (macOS & Windows):** The repository root includes [AGENTS.md](AGENTS.md). You can paste `https://github.com/zhouyi-xiaoxiao/feishu-standin` straight into Codex and ask it to follow `AGENTS.md` to set up and run a dry-run round on your machine — it checks prerequisites, configures `codex` as the reply-drafting runtime (including custom providers in `config.toml`), and rehearses everything in `dry-run` mode without sending any message.
 
 There are two ways to set it up; pick one. If you only want to try it first, take the no-bot path: no app has to be published.
 
@@ -39,14 +41,16 @@ There are two ways to set it up; pick one. If you only want to try it first, tak
 ### 0. Prerequisites (both paths)
 
 - Python 3.9+; Node.js and npm (for the Feishu CLI).
-- An AI service: any command-line program that reads the prompt on stdin and writes one JSON object to stdout (`runtime = command`; see the contract in [docs/HOW-IT-WORKS.zh.md](docs/HOW-IT-WORKS.zh.md), Chinese). `examples/agent_http.py` connects to any OpenAI-compatible chat completions endpoint; how to configure it is at the top of that file. There are also two built-in presets, `claude` and `codex`, which only save you from writing the command line yourself: they work once the matching CLI is installed and logged in on this computer (the `claude` preset has been verified in a real environment; `codex` is covered by automated tests only, so run `./standin doctor --deep` once after setup).
+- An AI service: any command-line program that reads the prompt on stdin and writes one JSON object to stdout (`runtime = command`; see the contract in [docs/HOW-IT-WORKS.zh.md](docs/HOW-IT-WORKS.zh.md), Chinese). `examples/agent_http.py` connects to any OpenAI-compatible chat completions endpoint; how to configure it is at the top of that file. There are also two built-in presets, `claude` and `codex`, which only save you from writing the command line yourself: they work once the matching CLI is installed and logged in on this computer (both presets have been verified with `doctor --deep`; if Codex uses a custom provider in `~/.codex/config.toml`, `init --runtime codex` automatically turns on `user_settings = on`).
 - Feishu CLI 1.0.100 or newer. Install it globally with a pinned version instead of relying on the npx cache:
 
 ```bash
 npm i -g @larksuite/cli@1.0.100
 git clone https://github.com/zhouyi-xiaoxiao/feishu-standin.git && cd feishu-standin
-./standin --version
+./standin --version          # On Windows (PowerShell or CMD): .\standin.cmd --version or python standin --version
 ```
+
+In the commands below, `./standin` is shown for macOS / Linux / Git Bash / WSL2; on native Windows PowerShell or CMD, replace `./standin` with `.\standin.cmd` (or `python standin`) — all subcommands and flags are identical.
 
 An install made with `git clone` keeps up with new versions by itself (see "Automatic upgrades" below); a downloaded archive does not.
 
@@ -117,9 +121,9 @@ Without a bot, the bot items in `doctor` read 「未启用（免机器人选项�
 ### 3. Run it on a timer (both paths)
 
 ```bash
-./standin service install          # prints what it would write; changes nothing. launchd on macOS, a systemd user timer on Linux if available
-./standin service install --apply  # writes and loads it
-./standin service install --cron   # cron, when there is no systemd
+./standin service install          # prints what it would write; changes nothing. launchd on macOS, schtasks on Windows, systemd on Linux
+./standin service install --apply  # writes and loads it (runs windowless via pythonw.exe on Windows)
+./standin service install --cron   # cron, on Linux when there is no systemd
 ./standin status                   # mode, last round, next read of other private chats and @mentions, locked chats, pending count, token state, automatic upgrades
 ```
 

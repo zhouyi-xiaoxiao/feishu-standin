@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+import unittest
 from unittest import mock
 
 from base import StandinTestCase
@@ -27,7 +28,8 @@ def git(cwd, *args):
                GIT_COMMITTER_EMAIL="t@example.invalid", GIT_TERMINAL_PROMPT="0",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)  # 机器上的系统级、用户级 git 配置不影响测试
     p = subprocess.run(["git", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
-                        "-c", "protocol.file.allow=always", "-C", cwd, *args], capture_output=True, text=True, env=env,
+                        "-c", "protocol.file.allow=always", "-C", cwd, *args], capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", env=env,
                        stdin=subprocess.DEVNULL)
     if p.returncode:
         raise AssertionError("git %s: %s" % (args, p.stderr))
@@ -259,6 +261,7 @@ class Interrupted(UpdateCase):
         self.assertEqual(update.version_of(self.app), "0.2.0")
 
 
+@unittest.skipIf(os.name == "nt", "POSIX sh/ps git alias test")
 class GitCalls(UpdateCase):
     def test_timeout_kills_the_whole_process_group(self):
         pidfile = os.path.join(self.tmp, "child.pid")
@@ -335,7 +338,8 @@ class Skips(UpdateCase):
                         (now, now + 600))
         self.assertSkipped("busy")
         self.db.execute("UPDATE approvals SET state = 'used'")
-        self.db.execute("INSERT INTO runs(chat_id, pgid, started) VALUES ('oc_x', ?, ?)", (os.getpgid(0), now))
+        self.db.execute("INSERT INTO runs(chat_id, pgid, started) VALUES ('oc_x', ?, ?)",
+                        (os.getpgid(0) if hasattr(os, "getpgid") else os.getpid(), now))
         self.assertSkipped("busy")
         self.db.execute("UPDATE runs SET ended = ?", (now,))
         self.assertEqual(self.run_update()["result"], "updated")

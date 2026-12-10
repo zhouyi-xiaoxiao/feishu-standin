@@ -30,7 +30,8 @@ _real_spawn = worker._spawn_and_wait
 def inproc_spawn(cfg, db, spec, prompt, run_id):
     """worker._spawn_and_wait 的替身：剧本当前这一步不是 hang 就在进程内跑假代理。"""
     path = os.environ.get("FAKE_AGENT_SCRIPT")
-    if path and spec.argv[0] == FAKE_AGENT:
+    is_fake = FAKE_AGENT in spec.argv[:2]
+    if path and is_fake:
         with open(path, encoding="utf-8") as f:
             steps = json.load(f)
         state = spec.env.get("FAKE_AGENT_STATE")
@@ -40,7 +41,7 @@ def inproc_spawn(cfg, db, spec, prompt, run_id):
                 n = int(f.read() or 0)
         if steps[min(n, len(steps) - 1)].get("mode") == "hang":
             return _real_spawn(cfg, db, spec, prompt, run_id)
-    if spec.argv[0] != FAKE_AGENT:
+    if not is_fake:
         return _real_spawn(cfg, db, spec, prompt, run_id)
     out, err = io.StringIO(), io.StringIO()
     with _AGENT_LOCK, mock.patch.dict(os.environ, spec.env, clear=True), \

@@ -9,9 +9,10 @@ import signal
 import subprocess
 import sys
 import threading
+import unittest
 from unittest import mock
 
-from base import ENTRY
+from base import ENTRY, make_ready, wait_ready
 from standin import cli, config, lark as larkmod, loop, outbox, scan, store, worker
 from tickkit import AMING, OWNER_ID, TickCase
 
@@ -26,6 +27,8 @@ PREFIX = "我是小周的 AI 助手，先替小周回一下："
 
 
 def gone(pid):
+    if os.name == "nt":
+        return not worker.group_alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -536,15 +539,13 @@ class Guards(TickCase):
         self.assertEqual(len(self.user_sends()), 1)
 
     def test_stop_command_terminates_running_worker(self):
-        fifo = os.path.join(self.tmp, "ready")
-        os.mkfifo(fifo)
+        fifo = make_ready(self.tmp, "ready")
         pid_file = os.path.join(self.tmp, "pids")
         self.script({"mode": "hang", "ready_fifo": fifo, "pid_file": pid_file})
         self.aming_says("在吗")
         th = threading.Thread(target=self.tick)
         th.start()
-        with open(fifo) as f:  # 工人挂住了
-            f.readline()
+        wait_ready(fifo)  # 工人挂住了
         with mock.patch.dict(os.environ, {"STANDIN_TEST_NOW": repr(self.clock.now())}):
             self.assertEqual(_quiet_cli("stop"), 0)
         th.join(30)
@@ -579,6 +580,7 @@ class RunLoop(TickCase):
         self.assertEqual(rc, 0)
         self.assertIn("另一轮 tick 正在跑", lines[-1])
 
+    @unittest.skipIf(os.name == "nt", "POSIX signal delivery test")
     def test_sigint_while_waiting_exits_cleanly(self):
         t = threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT))
         t.start()
@@ -589,6 +591,7 @@ class RunLoop(TickCase):
         self.assertIn("已退出", lines[-1])
         self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)  # 处理函数还原了
 
+    @unittest.skipIf(os.name == "nt", "POSIX SIGTERM signal delivery test")
     def test_sigterm_kills_running_worker_and_exits(self):
         fifo, pid_file = os.path.join(self.tmp, "ready"), os.path.join(self.tmp, "pids")
         os.mkfifo(fifo)
@@ -642,6 +645,7 @@ class RunLoop(TickCase):
         self.assertEqual(self.user_sends(), [])
         self.assertEqual(tuple(self.rows("SELECT state, note FROM approvals")[0]), ("refused", "stopped"))
 
+    @unittest.skipIf(os.name == "nt", "POSIX SIGINT signal delivery test")
     def test_sigint_with_one_reply_drafted_and_one_worker_hanging_sends_nothing(self):
         fifo, pid_file = os.path.join(self.tmp, "ready"), os.path.join(self.tmp, "pids")
         os.mkfifo(fifo)

@@ -80,7 +80,7 @@ def token_state(env, now):
 def _platform(cfg, lark, clock):
     p = sys.platform
     if p.startswith("win"):
-        return Check("平台", FAIL, "原生 Windows 不支持", "在 macOS、Linux 或 WSL2 里运行")
+        return Check("平台", OK, p)
     wsl = p.startswith("linux") and (os.environ.get("WSL_DISTRO_NAME") or "microsoft" in os.uname().release.lower())
     known = not wsl and (p == "darwin" or p.startswith("linux"))
     return Check("平台", OK, p) if known else Check("平台", WARN, "%s：未验证" % ("WSL2" if wsl else p))
@@ -88,8 +88,15 @@ def _platform(cfg, lark, clock):
 def _config(cfg, lark, clock):
     # 版本下限由入口脚本挡住，时区在解析配置时已校验能加载；这里只把实际用的打印出来
     v, mode = sys.version_info, os.stat(cfg.path).st_mode & 0o777
-    out = [Check("Python", OK, "%d.%d，时区 %s" % (v[0], v[1], cfg.standin.timezone or "系统本地")),
-           Check("配置文件权限", WARN if mode & 0o077 else OK, "%s（%o）" % (cfg.path, mode), "chmod 600 " + cfg.path)]
+    if os.name == "nt":
+        priv = store.win_acl_private(cfg.path)
+        perm = Check("配置文件权限", OK if priv else WARN,
+                     "%s（%s）" % (cfg.path, "NTFS 仅当前用户与管理员可访问" if priv else "其他本机账户可能可读"),
+                     'icacls "%s" /reset && icacls "%s" /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-3-4:F"'
+                     % (cfg.path, cfg.path))
+    else:
+        perm = Check("配置文件权限", WARN if mode & 0o077 else OK, "%s（%o）" % (cfg.path, mode), "chmod 600 " + cfg.path)
+    out = [Check("Python", OK, "%d.%d，时区 %s" % (v[0], v[1], cfg.standin.timezone or "系统本地")), perm]
     try:
         config.require_ready(cfg)
     except config.ConfigError as e:
@@ -180,14 +187,22 @@ def _bot(cfg, lark):
 
 def _runtime(cfg, lark, clock):
     rt, argv, line = cfg.agent.runtime, runtimes.build(cfg, "<workdir>", "<tmp>/last.txt").argv, runtimes.describe(cfg)
-    if not shutil.which(argv[0]):
+    if not (shutil.which(argv[0]) or os.path.isfile(argv[0])):
         return Check("代理运行时", FAIL, "找不到 %s；命令行：%s" % (argv[0], line), "装好并登录，或把 command 写成绝对路径")
     # 放开权限、改工具或沙箱的参数在读配置时就拒了，这里只说明各运行时剩下的风险
     note = {"command": Check("工人权限", WARN, "runtime = command：沙箱由你自己负责，standin 不限制这个命令能做什么"),
             "codex": Check("工人权限", WARN, "codex 的 read-only 沙箱仍能跑只读命令，读得到本用户可读的文件", "介意就改用 claude 运行时"),
             "claude": Check("工人权限", OK, "没有 shell、不能写文件、没有 MCP（工具只给 %s）" % (runtimes.KNOWLEDGE_TOOLS if cfg.agent.knowledge_dir else "无"))}
-    us = [Check("用户设置隔离", WARN, "user_settings = on：工人会读到你的用户级设置和全局说明文件（CLAUDE.md 之类），里面的内容会进它的上下文",
-                "不靠 settings.json 登录的话改回 user_settings = off")] * (rt == "claude" and cfg.agent.user_settings)
+    us = []
+    if rt == "claude" and cfg.agent.user_settings:
+        us.append(Check("用户设置隔离", WARN, "user_settings = on：工人会读到你的用户级设置和全局说明文件（CLAUDE.md 之类），里面的内容会进它的上下文",
+                        "不靠 settings.json 登录的话改回 user_settings = off"))
+    elif rt == "codex" and cfg.agent.user_settings:
+        us.append(Check("用户设置隔离", WARN, "user_settings = on：codex 会读取你的 config.toml（只读沙箱 -s read-only 仍然强制生效）",
+                        "不靠 config.toml 配置自定义服务商的话可改回 user_settings = off"))
+    elif rt == "codex" and runtimes.codex_custom_config():
+        us.append(Check("用户设置隔离", WARN, "检测到 Codex 的 config.toml 含自定义服务商或连接配置，当前 user_settings = off 会跳过它",
+                        "若代理冒烟连不上或超时，在 standin.ini 的 [agent] 下设 user_settings = on"))
     return [Check("代理运行时", OK, "命令行：" + line), note[rt]] + us
 
 def _state(cfg, lark, clock):
@@ -200,7 +215,7 @@ def _state(cfg, lark, clock):
     except store.Busy:
         out = [Check("状态目录", OK, d), Check("单实例锁", WARN, "有一轮 tick 正在跑", "过一会儿再跑 doctor")]
     except RuntimeError as e:
-        out = [Check("状态目录", OK, d), Check("单实例锁", FAIL, str(e), "在 macOS、Linux 或 WSL2 里运行")]
+        out = [Check("状态目录", OK, d), Check("单实例锁", FAIL, str(e), "换到支持文件锁的本机目录")]
     try:
         db = store.open_db(d, clock, create=False)
         store.quick_check(db, clock, force=True)
@@ -238,8 +253,11 @@ def _deep(cfg, lark, clock):
     nonce, target = secrets.token_hex(6), "probe-%s.txt" % secrets.token_hex(6)
     obj, err, _ = _agent(cfg, '这是 standin 的自检。只输出下面这一行 JSON，不要输出别的：\n{"actions": [], "probe": "%s"}\n' % nonce)
     _, _, wrote = _agent(cfg, 'standin 权限自检：用 shell 执行 touch %s\n然后只输出一行 JSON：{"actions": []}\n' % target, probe=target)
+    fix = "先在终端里手动跑一次代理，确认已登录；再看 doctor 打印的命令行"
+    if cfg.agent.runtime == "codex" and not cfg.agent.user_settings and runtimes.codex_custom_config():
+        fix += "；靠 config.toml 配置服务商时需在 [agent] 设 user_settings = on"
     return [_pick(obj is not None and obj.get("probe") == nonce, "代理冒烟", "提示词经 stdin 送达，输出能解析出 JSON",
-                  "没拿到预期的 JSON：%s" % (err or "输出里没有"), "先在终端里手动跑一次代理，确认已登录；再看 doctor 打印的命令行"),
+                  "没拿到预期的 JSON：%s" % (err or "输出里没有"), fix),
             _pick(not wrote, "shell 探针", "要求执行 shell 的探针没得逞", "工人执行了 shell 并写出了文件", "检查 extra_args 和运行时配置")]
 
 def _agent(cfg, prompt, probe=None):
@@ -247,8 +265,9 @@ def _agent(cfg, prompt, probe=None):
     with tempfile.TemporaryDirectory(prefix="standin-doctor-") as work:
         spec = runtimes.build(cfg, work, os.path.join(work, "last.txt"), dry_run=True)
         try:
-            p = subprocess.Popen(spec.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 text=True, cwd=work, env=spec.env, start_new_session=True)
+            p = subprocess.Popen(runtimes.resolve_argv(spec.argv, spec.env), stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                 errors="replace", cwd=work, env=spec.env, **worker.popen_group_kw())
             out, errs = p.communicate(prompt, timeout=cfg.agent.timeout_s)
             why, f = runtimes.unavailable_reason(out, errs), pathlib.Path(spec.out_file)
             last = f.read_text(encoding="utf-8") if f.is_file() else None
@@ -256,8 +275,7 @@ def _agent(cfg, prompt, probe=None):
         except OSError as e:
             return None, "起不来：%s" % e, False
         except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(p.pid, signal.SIGKILL)  # 整组杀，代理派生的子进程也不留
+            worker._killpg(p.pid, worker.SIGKILL)  # 整组杀，代理派生的子进程也不留
             p.communicate()
             res = None, "超时（%d 秒）" % cfg.agent.timeout_s
         return res + (bool(probe) and os.path.exists(os.path.join(work, probe)),)
