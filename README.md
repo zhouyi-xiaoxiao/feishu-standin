@@ -220,3 +220,27 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。
+
+## FAQ / Common Questions
+
+### Does it send messages automatically?
+No. The default mode is rehearsal, and every real send goes through the single `standin tick` gate after checks.
+
+### Which conversations are handled?
+Only allowlisted one-to-one chats are delegated to an agent. Group mentions and other chats are reported to the owner without an automatic reply.
+
+### Where does data leave the machine?
+The project uses the configured local Feishu CLI profile and agent runtime. Its built-in controls do not make the external service local, so review your runtime configuration before enabling live mode.
+
+### Is it a bot framework?
+No. It is designed to act through the owner's authenticated Feishu identity and preserves the repository's unofficial, rehearsal-first boundary.
+
+## Related Projects & Author
+
+This repository is part of a local-first agent and messaging portfolio.
+
+- [feishu-standin](https://github.com/zhouyi-xiaoxiao/feishu-standin)
+- [wechat-local-gateway](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway)
+- [whatsapp-local-gateway](https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway)
+- [openclaw-foundry-socialos](https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos)
+- [Zhouyi Xiaoxiao](https://zhouyixiaoxiao.com/)

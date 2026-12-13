@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+title: "feishu-standin"
+message: "If you use this software, please cite the repository."
+type: software
+authors:
+  - family-names: Zhouyi
+    given-names: Xiaoxiao
+    affiliation: University of Bristol
+    website: https://zhouyixiaoxiao.com/
+repository-code: https://github.com/zhouyi-xiaoxiao/feishu-standin
+url: https://github.com/zhouyi-xiaoxiao/feishu-standin
+license: MIT
+keywords:
+  - feishu
+  - local-first
+  - agent-gateway
+  - messaging
+  - privacy
+  - dry-run
+  - python
+  - mcp
+  - rest
+  - automation
+abstract: "A local-first Feishu stand-in that drafts replies from allowlisted one-to-one chats and keeps sending behind an explicit safety gate."

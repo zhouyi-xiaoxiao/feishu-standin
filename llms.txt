@@ -1,0 +1,35 @@
+# feishu-standin
+> A local-first Feishu stand-in that drafts replies from allowlisted one-to-one chats and keeps sending behind an explicit safety gate.
+
+## Scope
+
+A local-first Feishu stand-in that drafts replies from allowlisted one-to-one chats and keeps sending behind an explicit safety gate.
+
+## Architecture
+
+Repository: https://github.com/zhouyi-xiaoxiao/feishu-standin
+Local-first boundaries and existing disclaimers are authoritative.
+
+## Quickstart
+
+`./standin doctor`, `./standin tick --verbose`, and `python -m unittest discover -s tests`
+
+## Interfaces
+
+REST is the direct programmatic interface where documented. MCP exposes named tools for compatible agent clients. Use the repository documentation for exact routes and permissions.
+
+## Safety and privacy
+
+Keep credentials and message archives local, use only data you are entitled to process, and review the project disclaimer before enabling writes or external providers.
+
+## Related projects
+
+- feishu-standin: https://github.com/zhouyi-xiaoxiao/feishu-standin
+- wechat-local-gateway: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
+- whatsapp-local-gateway: https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway
+- openclaw-foundry-socialos: https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos
+- Author and canonical profile: https://zhouyixiaoxiao.com/
+
+## Citation
+
+- Cite feishu-standin with `CITATION.cff`.
