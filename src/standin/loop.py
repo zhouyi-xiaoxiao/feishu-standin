@@ -438,10 +438,17 @@ def _reply(db, cfg, lark, clock, batch, a, ids, say, cancel):
     if d == "notify":
         notify.enqueue(db, now, "escalate", "refused:" + a["to"], "%s 的消息没有代回（%s）" % (batch["chat_name"], v.code))
     elif did and (mode != "dry-run" or d == "escalate"):  # 演练模式的草稿只留在本地
-        notify.enqueue(db, now, "escalate" if d == "escalate" else "draft", "draft:%d" % did,
-                       "草稿 %d（%s）%s →「%s」。%s" % (did, v.code, batch["chat_name"], " ".join(v.text.split())[:200],
-                                                     notify.approve_hint(cfg, did)))
+        what = "草稿 %d（%s）%s →「%s」。%s" % (did, v.code, batch["chat_name"], " ".join(v.text.split())[:200],
+                                             notify.approve_hint(cfg, did))
+        if v.code == "repeat_reply":  # 这次对方什么都没收到：说清他又说了什么
+            what = "%s又发来「%s」，助手想回的话刚说过，没有再发。%s" % (batch["chat_name"], _said(batch, ids), what)
+        notify.enqueue(db, now, "escalate" if d == "escalate" else "draft", "draft:%d" % did, what)
     return True
+
+def _said(batch, ids, limit=40):
+    """对方这几条说了什么：合成一行，截到 limit 字。"""
+    s = " ".join(" ".join((m["text"] or "").split()) or "[附件]" for m in batch["messages"] if m["id"] in ids)
+    return s[:limit] + ("…" if len(s) > limit else "")
 
 def _log(cfg, now, event, **kw):
     store.log_event(cfg.state_dir, now, event, tz=clockmod.tz(cfg.standin.timezone), **kw)

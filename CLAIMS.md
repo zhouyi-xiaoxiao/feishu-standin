@@ -111,6 +111,8 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 小词表消息直接跳过，不起工人；词表可换 | `test_e2e.Live.test_small_talk_skipped_without_worker`、`test_scan.ClassifyTest.test_small_talk_skipped_without_model`、`test_scan.ClassifyTest.test_small_talk_word_list_is_configurable`、`test_gate.SmallTalk.test_small_talk`、`test_gate.SmallTalk.test_custom_word_file` |
 | 发送时段外只出草稿（支持跨午夜） | `test_gate.GateBasics.test_outside_hours`、`test_gate.GateBasics.test_in_hours_crosses_midnight` |
 | 每会话每小时、全局每小时上限 | `test_gate.GateBasics.test_rate_limited_per_chat_and_total` |
+| 同样的话不翻来覆去地说：「不在、回来会看」这类没有内容的回复，同一会话 6 小时内只说一遍（换个说法也算）；别的话一字不差的最多说两遍，不到 10 个字的短答不算；机主说过话就重新算 | `test_repeat.Gate.test_same_empty_line_is_not_sent_twice`、`test_repeat.Gate.test_reworded_empty_line_is_still_empty`、`test_repeat.Gate.test_empty_line_allowed_again_after_six_hours`、`test_repeat.Gate.test_same_sentence_twice_is_fine_third_goes_to_owner`、`test_repeat.Gate.test_short_answers_never_count`、`test_repeat.Gate.test_owner_speaking_in_between_starts_over` |
+| 重复的话不丢：存成草稿，通知里写明对方又说了什么，机主批准就发；有内容的回复不受影响；演练模式一条都不发 | `test_repeat.Live.test_second_empty_line_becomes_a_draft_the_owner_can_release`、`test_repeat.Gate.test_owner_can_release_the_draft`、`test_repeat.Gate.test_anything_with_content_is_sent_after_an_empty_line`、`test_phrases.Holding.test_lines_with_content`、`test_repeat.DryRun.test_nothing_is_sent` |
 
 ## 正文规则和身份声明
 

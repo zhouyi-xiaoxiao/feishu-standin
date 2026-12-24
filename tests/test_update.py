@@ -685,6 +685,8 @@ class HoldOnUncheckedVersion(TickCase):
     mode = "notify"
 
     def test_no_agent_and_no_send_until_sorted_out(self):
+        # 第二条要有内容：六小时里第二句「不在、回来会看」不会再发（见 test_repeat）
+        self.script({"mode": "auto"}, {"mode": "auto", "text": "接口文档在公共盘的接口目录里，看第三节。"})
         first = self.aming_says("周五的会改到几点？")
         self.tick()
         self.world.owner_commands_bot("发 1")

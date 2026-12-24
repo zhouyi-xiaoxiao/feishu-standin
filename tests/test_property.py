@@ -70,7 +70,8 @@ class Property(TickCase):
         mode = self.rng.choice(AGENT_MODES)
         res = SimpleNamespace(outcome=None, actions=None, error="", exit=0, duration=0.0, stderr_head="",
                               run_id=run_id, started=True, counts_attempt=False, stdout="", stderr="")
-        reply = {"type": "reply", "to": ids[-1], "covers": ids[:-1], "text": "小周晚点回你。"}
+        # 每次说的不一样：同一句空话六小时里只发一遍（见 test_repeat），这里要的是一直有东西可发
+        reply = {"type": "reply", "to": ids[-1], "covers": ids[:-1], "text": "第 %d 件事小周晚点回你。" % run_id}
         if mode == "timeout":
             res.outcome, res.error, res.exit = "timeout", "timeout", -15
         elif mode == "not_logged_in":

@@ -405,6 +405,8 @@ class Disclosure(TickCase):
     config = {"reply__disclose": "first"}
 
     def test_first_mode_only_first_reply_in_12h(self):
+        # 中间那条要有内容：六小时里第二句「不在、回来会看」不会再发（见 test_repeat）
+        self.script(*({"mode": "auto", "text": t} for t in ("小周暂时不在，回来后会看。", "第二件事照上次的办法做。", "小周暂时不在，回来后会看。")))
         a = self.aming_says("第一件事")
         self.tick()
         self.advance(3600)

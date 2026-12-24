@@ -9,7 +9,7 @@
 
 import datetime, json, os, re, unicodedata
 
-from standin import clock as clockmod, lark as larkmod, notify, owner, store
+from standin import clock as clockmod, lark as larkmod, notify, owner, phrases, store
 
 OVERLAP_S = 120          # 读全之后下次往回多读的秒数：消息时间只到分钟，再加上两边时钟的偏差
 MAX_PAGES, MAX_LOOKBACK_S, ABANDON_AFTER_S = 10, 24 * 3600, 3 * 86400
@@ -80,13 +80,7 @@ def is_small_talk(cfg, text):
     if path not in _WORDS:  # 一轮里每条消息都要查；词表改了重启（下一轮 tick 是新进程）就生效
         with open(path, encoding="utf-8") as f:  # 词表里的空格去掉：「thank you」和「thankyou」一样对待
             _WORDS[path] = {w.replace(" ", "") for w in (ln.strip().lower() for ln in f) if w and not w.startswith("#")}
-    return all(_segments(p, _WORDS[path]) for p in ("".join(x.split()) for x in re.split(r"[，,、。.!！~～]+", core)) if p)
-
-def _segments(s, words):  # s 能不能完全切成词表里的词（「好的谢谢」= 好的 + 谢谢）
-    ok = [True] + [False] * len(s)
-    for i in range(1, len(s) + 1):
-        ok[i] = any(ok[j] and s[j:i] in words for j in range(max(0, i - 12), i))
-    return ok[-1]
+    return all(phrases.segments(p, _WORDS[path]) for p in ("".join(x.split()) for x in re.split(r"[，,、。.!！~～]+", core)) if p)
 
 def _scan_list(db, cfg, lark, now, res):
     r = lark.list_p2p_chats(page_size=50)

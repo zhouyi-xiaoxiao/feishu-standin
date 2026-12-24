@@ -47,6 +47,10 @@
 30. **登录到期提醒默认提前 3 天提醒一次。** 每天只查一次；`auth status` 读不出到期时间时不提醒。提醒要靠通知渠道送得到。
 31. **`doctor` 只检查定时服务的文件在不在**，不在服务的环境里验证能否找到飞书命令行和代理；装了不跑要看「心跳」一项。
 
+### 少说废话、不漏事
+
+32. **认重复靠词表和逐字比较，不是理解。** 「不在、回来会看」这类话按词表 `src/standin/data/holding.txt` 认，多带一个词表外的字就当作有内容，照发；别的话差一个字就不算同一句。被拦下的那次，对方收不到任何回复，只有你会收到通知。只和真发出去的回复比，所以演练模式下看不到这一项的效果。只有自动测试，没有在真实账号上验证过。
+
 ### 没有的命令
 
 没有 `log -f`：跟着看日志用 `tail -f ~/.standin/logs/<日期>.jsonl`。常驻用 `./standin service install`；没有定时服务的环境用前台循环 `./standin run`。
@@ -95,6 +99,10 @@
 
 30. **By default, a login-expiry warning is sent once, 3 days ahead.** The status is checked once a day; no warning is sent when `auth status` has no expiry time. Delivery depends on the notice channel working.
 31. **`doctor` only checks that the timer files exist**; it does not verify the CLI and agent are reachable in the service environment. Watch the heartbeat item.
+
+### Less noise, fewer dropped threads
+
+32. **Repeats are caught by a word list and exact comparison, not understanding.** "He's away, he'll look when he's back" is recognized with the word list `src/standin/data/holding.txt`; one extra word outside the list makes it count as content and it is sent. Any other sentence that differs by a single character is a different sentence. When a repeat is held back the other person gets no reply at all; only you are told. Replies are compared only with ones that were really sent, so a dry run never shows this. Automated tests only; not verified on a real account.
 
 ### Commands that do not exist
 

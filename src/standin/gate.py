@@ -1,16 +1,18 @@
 """发送闸门：一条工人动作能不能发，逐项检查，返回放行或拒绝码。
 
-管：会话、白名单、来源消息、锁、机主让路、正文规则、承诺兜底、发送时段、频率、模式、发送权限、身份声明，
+管：会话、白名单、来源消息、锁、机主让路、正文规则、承诺兜底、重复的话、发送时段、频率、模式、发送权限、身份声明，
 任何一项读不全都算不过（fail closed）。
 不管：真正的发送和记账（outbox）、草稿和通知的落库（loop 按 disposition 处理）。
 """
 
 import os, re, unicodedata
 
-from standin import clock as clockmod, lark as larkmod, outbox, owner, store
+from standin import clock as clockmod, lark as larkmod, outbox, owner, phrases, store
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FIRST_WINDOW_S = 12 * 3600  # disclose = first 时，同一会话多久内不再重复声明
+# 重复的话：和多久以内发过的比；没有内容的只说一遍，别的话一字不差的最多说 REPEAT_MAX 遍，不到 REPEAT_MIN 个字的短答不算
+REPEAT_WINDOW_S, REPEAT_MAX, REPEAT_MIN = 6 * 3600, 2, 10
 # 拒绝码 -> 处置：send 发、draft 存草稿、drop 丢弃记日志、notify 转通知、yield 让路、
 # retry 消息退回下轮重来、redo 带原因让工人重写（次数用完转草稿）、escalate 存草稿并上报机主。
 DISPOSITION = {
@@ -21,6 +23,7 @@ DISPOSITION = {
     "text_cred_url": "draft", "text_markdown": "redo", "text_denied": "draft", "needs_owner": "escalate",
     "text_control": "redo",
     "outside_hours": "draft", "rate_limited": "draft", "approval_invalid": "drop", "missing_scope": "draft",
+    "repeat_reply": "draft",
 }
 
 class Verdict:
@@ -45,6 +48,7 @@ def check(db, cfg, lark, clock, batch, action, mode, approved=False, stop=False)
           and ("outside_hours", "不在发送时段内")
           or _rate(db, cfg, chat_id, now)
           or _owner(db, cfg, lark, batch, ids, now)  # 放在最后（模式之前），离真正发送最近
+          or not approved and _repeat(db, cfg, chat_id, body, now)  # 只查库；机主已经回过的先让路，不存成草稿去打扰他
           or not (mode == "notify" and approved) and _live(db, cfg, lark, mode, now)
           or _scopes(db, cfg, lark, now))  # 只有真要发时才核发送权限
     return Verdict(False, no[0], no[1], final, DISPOSITION[no[0]]) if no else Verdict(True, None, "", final, "send")
@@ -96,6 +100,19 @@ def _owner(db, cfg, lark, batch, ids, now):
         return "read_failed", "发送前读会话没读全"
     if spoke:
         return "owner_replied", "机主已在会话里说过话"
+
+def _repeat(db, cfg, chat_id, text, now):
+    """和这个会话最近发出的回复比。机主在那之后（时间只到分钟，同一分钟也算之后）说过话，就重新算。"""
+    spoke = db.execute("SELECT last_ts - last_ts % 60 + 60 FROM owner_activity WHERE chat_id = ?", (chat_id,)).fetchone()
+    old = [strip_disclosure(cfg, r[0]) for r in db.execute(
+        "SELECT text FROM outbox WHERE chat_id = ? AND created_at >= ? AND text IS NOT NULL AND state IN (%s)"
+        % ",".join("?" * len(outbox.LIVE_STATES)),
+        (chat_id, max(now - REPEAT_WINDOW_S, spoke[0] if spoke else 0)) + outbox.LIVE_STATES)]
+    if phrases.is_holding(text, cfg.owner.name) and any(phrases.is_holding(t, cfg.owner.name) for t in old):
+        return "repeat_reply", "刚说过「不在、回来会看」这类话，这次还是没有新内容"
+    same = store.normalize_text(text)
+    if phrases.length(same) >= REPEAT_MIN and sum(store.normalize_text(t) == same for t in old) >= REPEAT_MAX:
+        return "repeat_reply", "同一句话已经说过 %d 遍" % REPEAT_MAX
 
 def _scopes(db, cfg, lark, now):
     """缺发送权限就拒发并说清缺哪项、怎么补。"""
