@@ -57,7 +57,8 @@ def make_ready(tmp, name="ready"):
 
 
 def wait_ready(path, timeout=180.0):
-    """等假代理挂住后写来的那一行；到时间还没来就返回空串。"""
+    """等假代理挂住后写来的那一行；到时间还没来就算这条测试不过。"""
+    ln, end = "", time.monotonic() + timeout
     if hasattr(os, "mkfifo"):
         # 打开 FIFO 会一直等到有人来写；假代理没起来时到点自己写一下，免得整套测试卡死
         guard = threading.Timer(timeout, lambda: open(path, "w").close())
@@ -65,18 +66,18 @@ def wait_ready(path, timeout=180.0):
         guard.start()
         try:
             with open(path) as f:
-                return f.readline()
+                ln = f.readline()
         finally:
             guard.cancel()
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if os.path.isfile(path):
-            with open(path) as f:
-                ln = f.readline()
-            if ln:
-                return ln
-        time.sleep(0.05)
-    return ""
+    else:
+        while not ln and time.monotonic() < end:
+            time.sleep(0.05)
+            if os.path.isfile(path):
+                with open(path) as f:
+                    ln = f.readline()
+    if not ln:
+        raise AssertionError("等了 %d 秒，假代理还没挂住" % timeout)
+    return ln
 
 
 def read_pids(path):

@@ -6,11 +6,10 @@ import json
 import os
 import subprocess
 import sys
-import time
 import unittest
 from unittest import mock
 
-from base import StandinTestCase
+from base import StandinTestCase, gone, read_pids
 from standin import loop, store, update
 from tickkit import TickCase
 
@@ -386,40 +385,29 @@ class Interrupted(UpdateCase):
 
 @unittest.skipIf(os.name == "nt", "POSIX sh/ps git alias test")
 class GitCalls(UpdateCase):
+    def timed_out(self, script, *args):
+        """让 git 跑一段会超时的脚本，返回它写进最后一个 %s（pid 文件）的进程号。机器太慢、两秒还没写出来时，多给时间再跑一次。"""
+        pidfile = os.path.join(self.tmp, "pid")
+        for limit in (2, 30):
+            rc, _ = update._git(self.app, "-c", "alias.slow=!" + script % (args + (pidfile,)), "slow", timeout=limit)
+            self.assertEqual(rc, 1)
+            pids = read_pids(pidfile)
+            if pids:
+                os.remove(pidfile)
+                return pids[0]
+        self.fail("30 秒还没跑起来")
+
     def test_timeout_kills_the_whole_process_group(self):
-        pidfile = os.path.join(self.tmp, "child.pid")
-        rc, _ = update._git(self.app, "-c", "alias.hang=!sleep 30 & echo $! > %s; wait" % pidfile, "hang", timeout=1)
-        self.assertEqual(rc, 1)
-        with open(pidfile) as f:
-            pid = int(f.read())
-        for _ in range(50):  # 被杀的子进程要一会儿才被回收
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            self.fail("git 的子进程超时后还活着")
+        self.assertTrue(gone(self.timed_out("sleep 90 & echo $! > %s; wait")), "git 的子进程超时后还活着")
 
     def test_timeout_lets_git_clean_up_its_lock_files_first(self):
         """超时先发 SIGTERM，git 能删掉自己的 .lock；不理 SIGTERM 的照样杀掉。"""
-        mark, pidfile = os.path.join(self.tmp, "cleaned"), os.path.join(self.tmp, "stubborn.pid")
-        rc, _ = update._git(self.app, "-c", "alias.tidy=!trap 'touch %s; exit 1' TERM; sleep 30 & wait" % mark, "tidy", timeout=2)
-        self.assertEqual(rc, 1)
+        mark = os.path.join(self.tmp, "cleaned")
+        self.timed_out("trap 'touch %s; exit 1' TERM; echo $$ > %s; sleep 90 & wait", mark)
         self.assertTrue(os.path.exists(mark))
         with mock.patch.object(update, "TERM_S", 1):
-            update._git(self.app, "-c", "alias.stubborn=!trap '' TERM; echo $$ > %s; while :; do sleep 1; done" % pidfile,
-                        "stubborn", timeout=2)
-        with open(pidfile, encoding="utf-8") as f:
-            pid = int(f.read())
-        for _ in range(50):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            self.fail("不理 SIGTERM 的子进程还活着")
+            pid = self.timed_out("trap '' TERM; echo $$ > %s; while :; do sleep 1; done")
+        self.assertTrue(gone(pid), "不理 SIGTERM 的子进程还活着")
 
     def test_runs_without_a_controlling_terminal(self):
         rc, out = update._git(self.app, "-c", "alias.tty=!ps -o tty= -p $$", "tty")

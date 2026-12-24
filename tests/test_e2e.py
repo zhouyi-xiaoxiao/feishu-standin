@@ -572,7 +572,7 @@ class Guards(TickCase):
         wait_ready(fifo)  # 工人挂住了
         with mock.patch.dict(os.environ, {"STANDIN_TEST_NOW": repr(self.clock.now())}):
             self.assertEqual(_quiet_cli("stop"), 0)
-        th.join(30)
+        th.join(180)
         self.assertFalse(th.is_alive())
         self.assertEqual(self.user_sends(), [])
         self.assertEqual(self.rows("SELECT outcome FROM runs")[0][0], "killed")

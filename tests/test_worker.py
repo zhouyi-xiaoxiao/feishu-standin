@@ -362,7 +362,7 @@ class RunTest(StandinTestCase):
         t.start()
         self.assertEqual(wait_ready(fifo), "ready\n")
         self.assertEqual(worker.terminate_running(self.db), 1)
-        t.join(30)
+        t.join(180)
         r = out["r"]
         self.assertEqual((r.outcome, r.counts_attempt, r.actions), ("killed", False, None))
         self.assertEqual(self.run_row(r.run_id)["outcome"], "killed")

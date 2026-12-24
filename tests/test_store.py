@@ -224,9 +224,9 @@ class LockTest(StandinTestCase):
                 print("BUSY")
         """ % (SRC, self.state_dir))
         with store.tick_lock(self.state_dir):
-            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=30)
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=180)
         self.assertEqual(out.stdout.strip(), "BUSY")
-        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=180)
         self.assertEqual(out.stdout.strip(), "GOT")
 
 

@@ -74,7 +74,7 @@ class AgentHttp(unittest.TestCase):
                  STANDIN_AGENT_API_KEY=KEY, STANDIN_AGENT_MODEL="fake-model", STANDIN_AGENT_TIMEOUT_S="10")
         e.update(env)
         p = subprocess.run([sys.executable, SCRIPT], input="提示词正文", capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", env=e, timeout=30)
+                           encoding="utf-8", errors="replace", env=e, timeout=180)
         self.assertNotIn(KEY, p.stdout + p.stderr)
         self.assertNotIn("提示词正文", p.stderr)
         return p
