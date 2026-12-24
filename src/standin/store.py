@@ -63,23 +63,30 @@ _ACL_CACHE = set()
 _SDDL_ALLOW_RE = re.compile(r"\(A;[^)]*;([^;)]+)\)")
 
 @functools.lru_cache(maxsize=1)
-def _win_user():
-    """当前用户的 (登录名「域或机器名\\用户」, SID)；读不出是 ("", "")。"""
+def _win_user_sid():
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         p = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=10, stdin=subprocess.DEVNULL)
         if p.returncode == 0 and "," in p.stdout:
-            name, _, sid = (x.strip().strip('"') for x in p.stdout.strip().splitlines()[-1].rpartition(","))
-            return (name, sid) if sid.startswith("S-1-") else ("", "")
-    return "", ""
+            sid = p.stdout.strip().splitlines()[-1].split(",")[-1].strip().strip('"')
+            return sid if sid.startswith("S-1-") else ""
+    return ""
 
-def _win_user_sid():
-    return _win_user()[1]
-
-def local_admin(name, sid, computer):
-    """当前用户是不是本机的内置管理员：SID 末段 500，而且登录名前半段就是本机名（域管理员的末段也是 500，前半段是域名）。"""
-    host = name.partition("\\")[0]
-    return sid.endswith("-500") and bool(host) and host.casefold() == computer.casefold()
+@functools.lru_cache(maxsize=1)
+def _win_la_sid():
+    """本机内置管理员的 SID：让系统解析 SDDL 缩写 LA，不靠用户名、机器名或环境变量猜。读不出是空串。"""
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        import ctypes
+        adv, free = ctypes.windll.advapi32, ctypes.windll.kernel32.LocalFree
+        sid, text = ctypes.c_void_p(), ctypes.c_void_p()
+        if adv.ConvertStringSidToSidW(ctypes.c_wchar_p("LA"), ctypes.byref(sid)):
+            if adv.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                out = ctypes.wstring_at(text.value)
+                free(text)
+                free(sid)
+                return out
+            free(sid)
+    return ""
 
 def win_restrict_acl(path, is_dir=False, force=False):
     """Windows 上重置并收紧目录或文件 ACL：清除原有显式 ACE，只保留当前用户 SID、SYSTEM、Administrators。"""
@@ -100,10 +107,10 @@ def win_restrict_acl(path, is_dir=False, force=False):
         if r.returncode == 0:
             _ACL_CACHE.add(key)
 
-def sddl_private(sddl, sid, is_local_admin=False):
+def sddl_private(sddl, sid, la_sid=""):
     """SDDL 里全部允许 ACE 的主体都在 {SYSTEM, Administrators, 所有者, 当前用户} 里才算收紧；一条都没认出来不算。
-    当前用户就是本机内置管理员时，Windows 导出的是缩写 LA 而不是 SID；别的用户（包括域管理员）名下出现 LA 仍然不认。"""
-    ok = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", sid} | ({"LA"} if is_local_admin else set())
+    当前用户就是本机内置管理员（la_sid）时，Windows 导出的是缩写 LA 而不是 SID；别的用户（包括域管理员）名下出现 LA 不认。"""
+    ok = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", sid} | ({"LA"} if la_sid and sid == la_sid else set())
     found = set(_SDDL_ALLOW_RE.findall(sddl))
     return bool(found) and found <= ok
 
@@ -111,7 +118,7 @@ def win_acl_private(path):
     """导出 Windows SDDL（icacls /save），核对全部允许 ACE 的主体均在 {SY, BA, 当前用户 SID} 白名单内。"""
     if os.name != "nt":
         return True
-    name, sid = _win_user()
+    sid = _win_user_sid()
     if not sid or not os.path.exists(path):
         return False
     fd, tmp = tempfile.mkstemp(prefix="standin-acl-")
@@ -120,7 +127,7 @@ def win_acl_private(path):
         r = subprocess.run(["icacls", path, "/save", tmp, "/q"], capture_output=True, timeout=10,
                            stdin=subprocess.DEVNULL)
         with open(tmp, encoding="utf-16-le", errors="replace") as f:
-            return r.returncode == 0 and sddl_private(f.read(), sid, local_admin(name, sid, os.environ.get("COMPUTERNAME", "")))
+            return r.returncode == 0 and sddl_private(f.read(), sid, _win_la_sid())
     except (OSError, subprocess.SubprocessError):
         return False
     finally:

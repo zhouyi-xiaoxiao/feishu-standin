@@ -273,6 +273,33 @@ class Interrupted(UpdateCase):
         self.assertEqual(git(self.app, "status", "--porcelain", "--untracked-files=no"), "")
         self.assertIsNone(self.pending())
 
+    def test_user_edits_made_after_the_interruption_are_kept(self):
+        """中断以后用户改过文件（新旧两版都有的，或新版才有的）：不覆盖，写明是哪个；处理完再接着做。"""
+        for i, (moved, name) in enumerate(((True, "standin"), (False, "standin"), (False, "new2.txt"))):  # moved：文件已经换成新版；否则还停在旧版
+            with self.subTest(moved=moved, name=name):
+                old = self.head()
+                n = "0.%d.0" % (3 + i)
+                self.release(n, extra={"new%d.txt" % i: n})
+                sha = git(self.origin, "rev-parse", "HEAD")
+                git(self.app, "fetch", "-q", "origin", sha)
+                if moved:
+                    git(self.app, "merge", "-q", "--ff-only", sha)
+                else:
+                    git(self.app, "update-ref", "HEAD", sha)
+                store.set_meta(self.db, "update_pending", json.dumps([old, "v" + n, sha]))
+                path = os.path.join(self.app, name)
+                with open(path, "a", encoding="utf-8", newline="\n") as f:
+                    f.write("# 我改的\n")
+                res = self.run_update()
+                self.assertEqual((res["result"], res["why"]), ("skipped", "dirty"))
+                self.assertIn(name, res["note"])
+                with open(path, encoding="utf-8") as f:
+                    self.assertTrue(f.read().endswith("# 我改的\n"))
+                self.assertIsNotNone(self.pending())
+                git(self.app, "checkout", "-q", "HEAD", "--", name)  # 用户放弃自己的改动
+                self.assertEqual(self.run_update()["result"], "updated")
+                self.assertEqual((update.version_of(self.app), self.pending()), (n, None))
+
     def test_files_cannot_be_completed_goes_back_to_old(self):
         old = self.head()
         self.release("0.3.0")

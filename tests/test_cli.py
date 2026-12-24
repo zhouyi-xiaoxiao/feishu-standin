@@ -54,12 +54,12 @@ class Init(CliCase):
         self.advance(60)
         self.world.post(self.aming, "ou_fake_aming", "周五的会改到几点？")
         self.advance(60)
-        with mock.patch.dict(os.environ, {"STANDIN_TEST_NOW": repr(self.clock.now())}):
-            self.assertEqual(self.cli("tick")[0], 0)
+        rc, out = self.cli("tick", "--verbose")
+        self.assertEqual(rc, 0, out)
         db = self.open_db(cfg, create=False)
         self.addCleanup(db.close)
         self.assertEqual(store.current_mode(db, cfg), "dry-run")
-        self.assertEqual([r[0] for r in db.execute("SELECT reason_code FROM drafts")], ["not_live"])  # 确实走到了起草
+        self.assertEqual([r[0] for r in db.execute("SELECT reason_code FROM drafts")], ["not_live"], out)  # 确实走到了起草
         self.assertEqual(self.world.send_calls(include_dry_run=True), [])
 
     def test_init_with_two_bot_chats_needs_bot_chat_flag(self):

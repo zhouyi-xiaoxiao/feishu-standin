@@ -131,11 +131,23 @@ def _rollback(root, db, cfg, now, res, old, tag, bad):
     store.log_event(cfg.state_dir, now, "update_rollback", old=res["from"], new=tag[1:], ok=ok)
     return _note(db, now, res)
 
+def _edited(root, old, new):
+    """工作区里内容既不是旧版也不是新版的文件（用户改的，或写到一半的）；只是还停在旧版的不算。读不出返回 None。"""
+    outs = [_git(root, "diff", "-z", "--name-only", "--no-renames", *a) for a in ((new,), (old,), ("--diff-filter=A", old, new))]
+    if any(rc for rc, _ in outs):
+        return None
+    vs_new, vs_old, added = (set(out.split("\0")) - {""} for _, out in outs)  # added 里的旧版没有，存在就不会是「还停在旧版」
+    return sorted(f for f in vs_new & (vs_old | added) if os.path.lexists(os.path.join(root, f)))
+
 def _recover(root, db, cfg, now, python, cur):
     """上次升级在快进和自检之间断了：HEAD 已是新标签就把工作区对齐到它、补跑自检；还在原来的提交就把工作区退回原样；被人挪走了就只清标记。"""
     old, tag, sha = json.loads(store.get_meta(db, "update_pending"))
     head, res = _git(root, "rev-parse", "HEAD")[1], {"result": "skipped", "why": "merge", "from": cur, "to": tag[1:]}
     if head == sha:  # HEAD 到了不等于文件都写完了：不对齐就会拿旧文件过自检，还记成已升级
+        mine = _edited(root, old, sha)
+        if mine is None or mine:  # 中断以后用户自己改过文件：不覆盖，留着标记，等用户处理完再接着做
+            return _note(db, now, dict(res, why="dirty", note="上次升级没做完；这些文件和新旧两版都不一样，没有动它们：%s"
+                                       % "、".join(mine[:5]) if mine else "上次升级没做完，git 读不出改动"))
         if _git(root, "reset", "--quiet", "--hard", sha, timeout=WRITE_S)[0]:
             return _rollback(root, db, cfg, now, res, old, tag, False)
         return _verify(root, db, cfg, now, python, res, old, tag)

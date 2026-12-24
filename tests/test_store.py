@@ -8,7 +8,6 @@ import subprocess
 import sys
 import textwrap
 import unittest
-from unittest import mock
 
 from base import SRC, StandinTestCase
 from standin import notify, store
@@ -107,23 +106,18 @@ class WindowsAclText(unittest.TestCase):
         self.assertFalse(store.sddl_private("乱码", me))
 
     def test_builtin_administrator_is_exported_as_la(self):
-        def private(name, sid):
-            return store.sddl_private(self.ACE % "LA", sid, store.local_admin(name, sid, "MYPC"))
-        self.assertTrue(private("mypc\\administrator", "S-1-5-21-1-2-3-500"))
-        self.assertTrue(private("mypc\\改过名的管理员", "S-1-5-21-1-2-3-500"))
-        self.assertFalse(private("mypc\\xiaozhou", "S-1-5-21-1-2-3-1001"))  # 别的用户名下出现内置管理员：不算
-        self.assertFalse(private("corp\\administrator", "S-1-5-21-9-9-9-500"))  # 域管理员末段也是 500，但 LA 不是他
-        self.assertFalse(private("", "S-1-5-21-1-2-3-500"))
-        self.assertFalse(store.local_admin("\\administrator", "S-1-5-21-1-2-3-500", ""))  # 本机名读不出：不算
+        local, domain, me = "S-1-5-21-1-2-3-500", "S-1-5-21-9-9-9-500", "S-1-5-21-1-2-3-1001"
+        self.assertTrue(store.sddl_private(self.ACE % "LA", local, local))
+        for sid, la in ((me, local), (domain, local), (local, ""), (domain, "")):  # 别的用户、域管理员（末段也是 500）、读不出本机的：都不算
+            self.assertFalse(store.sddl_private(self.ACE % "LA", sid, la), (sid, la))
 
-    def test_whoami_output_is_parsed(self):
-        for out, want in (('"mypc\\administrator","S-1-5-21-1-2-3-500"\r\n', ("mypc\\administrator", "S-1-5-21-1-2-3-500")),
-                          ('"mypc\\a,b","S-1-5-21-1-2-3-1001"\r\n', ("mypc\\a,b", "S-1-5-21-1-2-3-1001")),
-                          ("ERROR: x, y\r\n", ("", ""))):
-            with mock.patch.object(store.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=out)):
-                store._win_user.cache_clear()
-                self.addCleanup(store._win_user.cache_clear)
-                self.assertEqual(store._win_user(), want)
+    @unittest.skipUnless(os.name == "nt", "只有 Windows 能解析 LA")
+    def test_windows_resolves_la(self):
+        self.assertRegex(store._win_la_sid(), r"^S-1-5-21-[0-9-]+-500$")
+
+    @unittest.skipIf(os.name == "nt", "别的系统上没有这个接口")
+    def test_la_is_empty_when_it_cannot_be_resolved(self):
+        self.assertEqual(store._win_la_sid(), "")
 
 
 class SchemaTest(StandinTestCase):
