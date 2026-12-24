@@ -1,4 +1,4 @@
-"""不用模型就认得出的几种话：没有内容的「他不在、回来会看」，对方的 AI 助手代回的消息。
+"""不用模型就认得出的几种话：没有内容的「他不在、回来会看」，话里许没许以后的事，对方的 AI 助手代回的消息。
 
 管：词表 data/holding.txt 的读取和匹配，切词（扫描的小词表也用它），对方助手的自我声明。不管：认出来以后怎么办（由调用方定）。
 按词表和固定句式认会漏（换个生僻说法就认不出），但不容易误认：空话里只要多出一个词表外的字，就当作有内容。
@@ -25,6 +25,11 @@ def is_holding(text, name):
     """整条只是「他不在、回来会看、我转告他」，没有别的内容。name 是「他」的称呼。"""
     w, s = _holding(), _plain(text, name)
     return any(x in s for x in w["away"] | w["later"]) and segments(s, w["away"] | w["later"] | w["filler"])
+
+def promises(text, name):
+    """话里许了以后的事：回来会看、晚点回你、转告他。「你稍后再试」「请稍后」是让对方等，不算。"""
+    s = _plain(text, name).replace("lateral", "")  # bilateral、collateral 里的 later 不算
+    return bool(re.search("(?<![你请])(?:%s)" % "|".join(_holding()["later"]), s))
 
 def auto_reply(text, me):
     """对方的消息开头就写明是 AI 助手代回的、或带「自动回复」标记：返回 (替谁回的, 声明后面的内容)，不是就返回 None。

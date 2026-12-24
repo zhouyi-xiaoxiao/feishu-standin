@@ -25,7 +25,7 @@
 14. **承诺兜底是粗筛。** 基于词表，会漏，也会误拦。
 15. **只看这个会话最近 20 条消息和你给的只读目录。** 上下文有双方的话（对方、你本人、助手之前代发的），派代理前现读一次会话拿到；这次读失败、读到的一页顺序不对或最新 50 条里没有这批消息时，只带本地库里存过的对方消息。不跨会话搜索，不查飞书文档；图片、文件等非文本消息只是一个占位。
 16. **附件、图片、语音不理解。** 工人只看到「非文本消息，内容没有读取」的占位。文本和富文本（post）消息按文本读：富文本里的图片、链接格式等只剩命令行给出的纯文本。
-17. **话题（thread）里的回复、群里代回、多账号、第二个聊天渠道、后端自动接力、Web 界面、承诺跟进、定时的每日摘要**：第一版都不做（旁听群只转告，不在群里代回）。
+17. **话题（thread）里的回复、群里代回、多账号、第二个聊天渠道、后端自动接力、Web 界面、定时的每日摘要**：第一版都不做（旁听群只转告，不在群里代回）。答应过的事只提醒你本人，见第 35 条。
 18. **白名单外的私聊、旁听群和群里 @你 默认每 5 分钟才看一次**（`others_interval_s = 300`），转告最多晚 5 分钟；每次只看最活跃的 20 个私聊，更多的不提醒。白名单会话和机器人私聊（或口令群）每轮都读。
 19. **「停」口令（机器人私聊或口令群）不是立刻生效。** 见 README「出事了怎么停」：最坏约 30 秒内正在进行的一轮仍可能发出回复。要立刻停用 `./standin stop`。
 20. **草稿不能改。** 想换说法就自己在飞书里回。
@@ -52,6 +52,7 @@
 32. **认重复靠词表和逐字比较，不是理解。** 「不在、回来会看」这类话按词表 `src/standin/data/holding.txt` 认，多带一个词表外的字就当作有内容，照发；别的话差一个字就不算同一句。被拦下的那次，对方收不到任何回复，只有你会收到通知。只和真发出去的回复比，所以演练模式下看不到这一项的效果。只有自动测试，没有在真实账号上验证过。
 33. **对方也用 AI 助手时，要它自己写明才认得出。** 开头是「我是某某的 AI 助手」「[自动回复]」、英文「This is X's AI assistant」「Auto-reply:」这几种句式的不回，带来的内容转告你（同一句话一天只转告一次）；没写明的照常回，靠第 32 条和每小时上限兜着。真人正好用这种句式开头，也不会被回，只转告你。声明里的名字是你自己的称呼时不算：那是对方在贴回助手发过的话。只有自动测试，没有在真实账号上验证过。
 34. **改口和撤回只看发送前那一次现读。** 起草期间对方又说了话，旧回复不发，连新消息一起重写，所以会晚一轮左右；同一条消息起过 3 次工人就不再等，照发。它分不清补充和改口，只要不是「谢谢」这类小词都算又说了话。撤回只认飞书标了撤回的消息，一批里最多往前看 1 小时；发送命令已经发出之后对方再撤回、再改口，拦不住。只有自动测试，没有在真实账号上验证过。
+35. **提醒你跟进靠词表和时间，不看事情办没办。** 助手的回复里有「回来后、稍后、转告他」这类词（词表 `src/standin/data/holding.txt` 的 [later] 一节），或者事情转给了你、草稿还没处理、没处理成，过 `remind_after_h` 小时（默认 4）你还没在那个会话里说过话，就提醒你一次。你在别处（电话、群里、当面）办完了它不知道，对方后来说「不用了」它也不知道，照样提醒；词表里没有的说法会漏。只在 8 点到 22 点提醒，超过 48 小时的不再翻。它不替你去办，也不会因此给对方发消息。只有自动测试，没有在真实账号上验证过。
 
 ### 没有的命令
 
@@ -80,7 +81,7 @@
 14. **The commitment guard is a coarse word-list filter.** It misses some and over-blocks some.
 15. **Only the chat's last 20 messages plus your read-only folder.** The context holds both sides (the other person, you, and replies the assistant sent earlier), read fresh from the chat right before the agent runs; if that read fails, comes back out of order, or the latest 50 messages do not include the batch, only the other person's messages kept in the local database are included. No cross-chat search, no Feishu docs; images, files and other non-text messages are only a placeholder.
 16. **Attachments, images and voice are not understood.** The agent sees a placeholder. Text and rich-text (post) messages are read as text; images and formatting inside rich text are reduced to the plain text the CLI prints.
-17. **Not in version 1:** thread replies, replying in groups, multiple accounts, a second chat channel, automatic fallback between runtimes, a web UI, commitment follow-ups, scheduled daily digests (watched groups only forward notices; they never reply in the group).
+17. **Not in version 1:** thread replies, replying in groups, multiple accounts, a second chat channel, automatic fallback between runtimes, a web UI, scheduled daily digests (watched groups only forward notices; they never reply in the group). Promises are followed up only by reminding you; see item 35.
 18. **Non-allowlisted private chats, watched groups and group @-mentions are checked only every 5 minutes by default** (`others_interval_s = 300`), so those notices can be up to 5 minutes late; each time only the 20 most active private chats are checked and others are not reported. Allowlisted chats and the bot chat (or command group) are read every round.
 19. **The 「停」/`stop` command (bot chat or command group) is not instant.** See "How to stop it" in the README: in the worst case a round in progress may still send for about 30 seconds. Use `./standin stop` to stop immediately.
 20. **Drafts cannot be edited.** Reply yourself in Feishu if you want different words.
@@ -107,6 +108,7 @@
 32. **Repeats are caught by a word list and exact comparison, not understanding.** "He's away, he'll look when he's back" is recognized with the word list `src/standin/data/holding.txt`; one extra word outside the list makes it count as content and it is sent. Any other sentence that differs by a single character is a different sentence. When a repeat is held back the other person gets no reply at all; only you are told. Replies are compared only with ones that were really sent, so a dry run never shows this. Automated tests only; not verified on a real account.
 33. **Another person's AI assistant is recognized only when it says so.** Messages that open with 「我是某某的 AI 助手」, 「[自动回复]」, "This is X's AI assistant" or "Auto-reply:" get no reply, and what they carry is forwarded to you (the same line at most once a day). An assistant that does not say so is answered as usual, held back only by item 32 and the hourly caps. A real person who happens to open a message that way is not answered either; you are told instead. An opening that carries your own name does not count: the other person is quoting something standin sent. Automated tests only; not verified on a real account.
 34. **Changes of mind and recalled messages are seen only in the one read right before sending.** If the other person says more while a reply is being drafted, that reply is not sent and is rewritten together with the new message, so it goes out about one round later; a message that has already been through 3 agent runs no longer waits. standin cannot tell an addition from a change of mind: anything other than small talk such as "thanks" counts. Only messages Feishu marks as recalled are recognized, looking back at most 1 hour within a batch; nothing can be stopped once the send command has gone out. Automated tests only; not verified on a real account.
+35. **Follow-up reminders go by a word list and the clock, not by whether the matter is settled.** If a reply contains words such as "when he's back", "later" or "I'll let him know" (the [later] section of `src/standin/data/holding.txt`), or a message was handed to you, its draft is still open, or the agent failed on it, and `remind_after_h` hours (4 by default) pass without you saying anything in that chat, you are reminded once. standin does not know that you settled it elsewhere (by phone, in a group, in person) or that the other person later said "never mind", and reminds you anyway; promises worded in other ways are missed. Reminders go out between 8:00 and 22:00 only, and nothing older than 48 hours is brought up. It does not do the task for you and does not write to the other person because of it. Automated tests only; not verified on a real account.
 
 ### Commands that do not exist
 

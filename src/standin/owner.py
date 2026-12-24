@@ -20,6 +20,9 @@ _MAYBE_OURS = ("pending", "sent", "unknown", "sent_unverified", "duplicate", "no
 _T = {"stop": "已停：不再派工人、不再发送。发「开」恢复。", "start": "已恢复。", "send": "草稿 %d 已批准，下一轮发出。",
       "refused": "草稿 %d 没有批准：%s", "dropped": "草稿 %d 已丢弃。", "no_draft": "没有草稿 %d。", "on": "已停",
       "not_open": "草稿 %d 现在是 %s，没有改。", "off": "运行中", "status": "模式 %s；%s；待处理 %d 条；草稿 %d 份；锁住的会话 %d 个。"}
+# 排在机主最后一次发言之前的消息：messages 表查询里的条件。两边都有顺序号时按顺序号比，否则同一分钟的也算在之前
+ANSWERED = ("EXISTS (SELECT 1 FROM owner_activity o WHERE o.chat_id = messages.chat_id AND CASE WHEN messages.pos IS NOT NULL "
+            "AND o.last_pos IS NOT NULL THEN messages.pos < o.last_pos ELSE messages.ts <= o.last_ts END)")
 stopped = lambda cfg: os.path.exists(cfg.stop_path)  # noqa: E731
 wait_over = lambda cfg, first_new_ts, now: now - first_new_ts >= cfg.owner_aware.wait_for_owner_s  # noqa: E731
 commands_due = lambda db, clock: clock.now() - float(store.get_meta(db, "bot_cmds_read_at", 0)) >= RECHECK_MIN_S
@@ -218,11 +221,9 @@ def record_activity(db, chat_id, ts, pos=None):
                (chat_id, ts, pos))
 
 def yield_pending(db, chat_id, now):
-    """把会话里机主发言之前的 new 消息记成 yielded，返回改了几条。两边都有顺序号时按顺序号比，否则同一分钟的也算在之前。"""
+    """把会话里机主发言之前的 new 消息记成 yielded，返回改了几条。"""
     return db.execute("UPDATE messages SET status = 'yielded', updated_at = ? WHERE chat_id = ? AND status = 'new' AND "
-                      "EXISTS (SELECT 1 FROM owner_activity o WHERE o.chat_id = messages.chat_id AND CASE WHEN "
-                      "messages.pos IS NOT NULL AND o.last_pos IS NOT NULL THEN messages.pos < o.last_pos "
-                      "ELSE messages.ts <= o.last_ts END)", (now, chat_id)).rowcount
+                      + ANSWERED, (now, chat_id)).rowcount
 
 def spoke_after(db, cfg, lark, chat_id, after_ts, after_id=None, since=None, seen=None):
     """发送前现读会话：after_id（时间 after_ts）之后机主说过话没有（读不全返回 None）。

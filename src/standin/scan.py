@@ -232,20 +232,21 @@ def _take(db, cfg, cid, m, ts, now, res, notes):
     res["new"] += int(cur.rowcount == 1 and status == "new")
     if cur.rowcount == 1 and said:  # 对方的助手常对每条消息都回同一句：同一句话一天只转告一次
         notes.append(("peer_assistant", "peer_assistant:%s:%d:%s" % (cid, ts // 86400, store.text_hash(said)),
-                      _T["auto"] % (name or "对方", _clip(said))))
+                      _T["auto"] % (name or "对方", clip(said))))
 
 def _forward(cfg, notes, kind, tag, cid, m, where=None, key_tag=None):
     """白名单外私聊、群里 @我（where 是群名）：只转告机主「谁：前 40 字」，不入库、不起模型。"""
     t = _T
-    body = _clip(larkmod.message_text(m)) if larkmod.is_text(m) else t["attach"]
+    body = clip(larkmod.message_text(m)) if larkmod.is_text(m) else t["attach"]
     who = (m.get("sender") if isinstance(m.get("sender"), dict) else {}).get("name") or larkmod.sender_id(m) or "?"
     key_tag = key_tag or tag
     text = t[tag] % ((where, who, body) if tag == "watch" else ((who, where, body) if where else (who, body)))
     notes.append((kind, "%s:%s:%s" % (key_tag, cid, m["message_id"]), text))
 
-def _clip(s):  # 合成一行，截到前 PREVIEW 字
+def clip(s, n=PREVIEW):  # 合成一行，截到前 n 字
     s = " ".join(s.split())
-    return s[:PREVIEW] + ("…" if len(s) > PREVIEW else "")
+    return s[:n] + ("…" if len(s) > n else "")
+
 def _ignorable(cfg, m, mine=True):  # 已删、机器人或系统消息；mine 为真时机主自己发的也算
     return (bool(m.get("deleted")) or larkmod.sender_type(m) == "app" or m.get("msg_type") == "system"
             or (mine and larkmod.sender_id(m) == cfg.owner.open_id))

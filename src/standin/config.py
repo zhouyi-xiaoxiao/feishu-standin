@@ -39,7 +39,8 @@ SCHEMA = {
         "knowledge_dir": ("path", "", None), "profile_file": ("path", "", None), "env_passthrough": ("list", "", None),
         "user_settings": ("bool", "off", None),
     },
-    "owner_aware": {"wait_for_owner_s": ("int", "120", (0, 3600)), "quiet_hours": ("hours", "", None)},
+    "owner_aware": {"wait_for_owner_s": ("int", "120", (0, 3600)), "quiet_hours": ("hours", "", None),
+                    "remind_after_h": ("int", "4", (0, 24))},
     "update": {"auto": ("bool", "on", None), "interval_h": ("int", "24", (1, 8760))},
 }
 

@@ -44,6 +44,21 @@ class Holding(unittest.TestCase):
         self.assertFalse(phrases.is_holding("看看" * 2000 + "合同", "小周"))
 
 
+class Promises(unittest.TestCase):
+    def test_words_that_leave_something_for_the_owner(self):
+        for t in ("小周暂时不在，回来后会看。", "这个要小周来定，他回来后会回你。", "合同的事小周晚点看。", "我转告小周。", "先记下了，明天给你。",
+                  "合同在公共盘，别的小周稍后回你。"):
+            self.assertTrue(phrases.promises(t, "小周"), t)
+        for t in ("Xiao Zhou will get back to you later.", "I'll let him know about the contract."):
+            self.assertTrue(phrases.promises(t, "Xiao Zhou"), t)
+
+    def test_words_that_do_not(self):
+        for t in ("合同在公共盘的合同目录里。", "你稍后再试一次。", "请稍后再点一下链接。", "您晚点再来问阿红也行。", "可以的，三点。", "小周看过了，没问题。", ""):
+            self.assertFalse(phrases.promises(t, "小周"), t)
+        for t in ("The bilateral meeting notes are in the shared folder.", "It is in the shared folder.", "Please try again."):
+            self.assertFalse(phrases.promises(t, "Xiao Zhou"), t)
+
+
 class AutoReply(unittest.TestCase):
     DECLARED = {  # 消息 -> 去掉声明以后剩下的内容
         "我是阿明的 AI 助手，先替阿明回一下：合同已经发到你邮箱了。": "合同已经发到你邮箱了。",

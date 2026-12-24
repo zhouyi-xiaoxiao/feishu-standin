@@ -8,7 +8,7 @@
 import contextlib, datetime, json, os, signal, sqlite3, subprocess, sys, threading, time, traceback, types
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, clock as clockmod, config, doctor, gate, notify, outbox, owner, scan, store, update, worker
+from . import __version__, clock as clockmod, config, doctor, gate, notify, outbox, owner, remind, scan, store, update, worker
 from .lark import Lark
 
 BACKOFF_S, RUNTIME_DOWN_S, CONTEXT_N, ERRORS_ALERT = 600, 1800, 20, 3  # ERRORS_ALERT：run 连续出错几轮提醒机主
@@ -151,6 +151,8 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
         stats["new"] = res["new"]
         say("扫描：新消息 %d 条，通知 %d 条，出错 %s" % (res["new"], res["notices"], res["errors"] or "无"))
         say(scan.others_line(db, cfg, clock.now(), res["others_read"]))
+        if store.current_mode(db, cfg) != "dry-run" and (n := remind.due(db, cfg, clock.now(), t0)):  # 演练时没替他答应过谁
+            say("%d 个会话还在等你本人回，再提醒你一次" % n)
         if "auth" not in res["errors"].values() and store.get_meta(db, "lark_unavailable_since"):
             db.execute("DELETE FROM meta WHERE k = 'lark_unavailable_since'")
             notify.alert(db, clock.now(), "lark_unavailable", False, "飞书身份恢复了，继续代回")
@@ -451,10 +453,9 @@ def _reply(db, cfg, lark, clock, batch, a, ids, say, cancel):
         notify.enqueue(db, now, "escalate" if d == "escalate" else "draft", "draft:%d" % did, what)
     return True
 
-def _said(batch, ids, limit=40):
-    """对方这几条说了什么：合成一行，截到 limit 字。"""
-    s = " ".join(" ".join((m["text"] or "").split()) or "[附件]" for m in batch["messages"] if m["id"] in ids)
-    return s[:limit] + ("…" if len(s) > limit else "")
+def _said(batch, ids):
+    """对方这几条说了什么，合成一行。"""
+    return scan.clip(" ".join(m["text"] or "[附件]" for m in batch["messages"] if m["id"] in ids))
 
 def _log(cfg, now, event, **kw):
     store.log_event(cfg.state_dir, now, event, tz=clockmod.tz(cfg.standin.timezone), **kw)
