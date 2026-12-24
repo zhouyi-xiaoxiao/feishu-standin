@@ -300,6 +300,26 @@ class Interrupted(UpdateCase):
                 self.assertEqual(self.run_update()["result"], "updated")
                 self.assertEqual((update.version_of(self.app), self.pending()), (n, None))
 
+    def test_files_deleted_after_the_interruption_stay_deleted(self):
+        """中断以后用户删掉（或改名挪走）了新旧两版都有的文件：不恢复它，写明是哪个；新版才有、还没写出来的不算。"""
+        old = self.head()
+        self.release("0.3.0", extra={"new.txt": "x"})
+        sha = git(self.origin, "rev-parse", "HEAD")
+        git(self.app, "fetch", "-q", "origin", sha)
+        git(self.app, "update-ref", "HEAD", sha)
+        store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", sha]))
+        path = os.path.join(self.app, "standin")
+        os.remove(path)
+        res = self.run_update()
+        self.assertEqual((res["result"], res["why"]), ("skipped", "dirty"))
+        self.assertIn("standin", res["note"])
+        self.assertNotIn("new.txt", res["note"])
+        self.assertFalse(os.path.exists(path))
+        self.assertIsNotNone(self.pending())
+        git(self.app, "checkout", "-q", "HEAD", "--", "standin")  # 照状态里写的办法放弃改动
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual((update.version_of(self.app), self.pending()), ("0.3.0", None))
+
     def test_files_cannot_be_completed_goes_back_to_old(self):
         old = self.head()
         self.release("0.3.0")

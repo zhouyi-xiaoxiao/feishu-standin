@@ -74,18 +74,26 @@ def _win_user_sid():
 
 @functools.lru_cache(maxsize=1)
 def _win_la_sid():
-    """本机内置管理员的 SID：让系统解析 SDDL 缩写 LA，不靠用户名、机器名或环境变量猜。读不出是空串。"""
+    """本机内置管理员的 SID：让系统解析一段只写了 O:LA 的 SDDL，不靠用户名、机器名或环境变量猜。读不出是空串。"""
     with contextlib.suppress(OSError, AttributeError, ValueError):
         import ctypes
-        adv, free = ctypes.windll.advapi32, ctypes.windll.kernel32.LocalFree
-        sid, text = ctypes.c_void_p(), ctypes.c_void_p()
-        if adv.ConvertStringSidToSidW(ctypes.c_wchar_p("LA"), ctypes.byref(sid)):
-            if adv.ConvertSidToStringSidW(sid, ctypes.byref(text)):
-                out = ctypes.wstring_at(text.value)
-                free(text)
-                free(sid)
-                return out
-            free(sid)
+        adv, k32, ptr = ctypes.WinDLL("advapi32"), ctypes.WinDLL("kernel32"), ctypes.c_void_p
+        ref = ctypes.POINTER(ptr)
+        adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ref, ptr]
+        adv.GetSecurityDescriptorOwner.argtypes = [ptr, ref, ctypes.POINTER(ctypes.c_int)]
+        adv.ConvertSidToStringSidW.argtypes = [ptr, ref]
+        k32.LocalFree.argtypes, k32.LocalFree.restype = [ptr], ptr
+        sd, sid, text, defaulted = ptr(), ptr(), ptr(), ctypes.c_int()
+        if adv.ConvertStringSecurityDescriptorToSecurityDescriptorW("O:LA", 1, ctypes.byref(sd), None):
+            try:  # sid 指向 sd 里面，不单独释放
+                if adv.GetSecurityDescriptorOwner(sd, ctypes.byref(sid), ctypes.byref(defaulted)) and sid.value \
+                        and adv.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                    try:
+                        return ctypes.wstring_at(text.value)
+                    finally:
+                        k32.LocalFree(text)
+            finally:
+                k32.LocalFree(sd)
     return ""
 
 def win_restrict_acl(path, is_dir=False, force=False):

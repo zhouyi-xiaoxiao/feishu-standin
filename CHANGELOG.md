@@ -3,7 +3,7 @@
 ## 0.3.1（未发布）
 
 - **修复（Windows）**：用本机内置管理员账号（Administrator）运行时，`doctor` 不再把已经收紧的配置文件误报成「其他本机账户可能可读」。
-- **修复（自动升级）**：机器很慢、升级里的 git 命令超时被停掉时，以前会留下 `.git/*.lock`，之后的升级都失败；还可能文件没换完就记成已升级。现在写文件的命令多给时间，macOS 和 Linux 上先让 git 自己清理锁文件再停；下次启动先把文件补齐再自检，期间你自己改过的文件不覆盖。
+- **修复（自动升级）**：机器很慢、升级里的 git 命令超时被停掉时，以前会留下 `.git/*.lock`，之后的升级都失败；还可能文件没换完就记成已升级。现在写文件的命令多给时间，macOS 和 Linux 上先让 git 自己清理锁文件再停；下次启动先把文件补齐再自检，期间你自己改过或删掉的文件不动，停下来在 `./standin status` 里写明是哪个。
 - **自动检查**：每次往分支推送都在 macOS、Windows、Ubuntu 上用 Python 3.9 和 3.13 各跑一遍全套测试，并检查 `CLAIMS.md` 里点名的每个测试都存在。
 - **飞书命令行 1.0.101**：对比过 1.0.100 和 1.0.101 的公开源码，standin 用到的命令、参数和输出没有变化，两版都能用；没有在真实账号上跑过 1.0.101。
 - 新增测试：正文里的字面 `\n` 还原成换行后，读回、对账和批准仍然对得上；刚装好时默认演练、一条都不发；CRLF 检出下的自动升级和回滚。
@@ -58,7 +58,7 @@
 ### 0.3.1 (unreleased)
 
 - **Fix (Windows)**: when run as the built-in Administrator account, `doctor` no longer warns that other local accounts may read a config file that is already restricted.
-- **Fix (automatic upgrade)**: on a very slow machine, a git command that timed out during an upgrade was killed outright. That could leave a `.git/*.lock` file that made every later upgrade fail, or record the upgrade as done before all files were replaced. Commands that write files now get more time, on macOS and Linux git gets a chance to remove its lock files before it is killed, and the next start completes the files before the self-check without overwriting files you edited in between.
+- **Fix (automatic upgrade)**: on a very slow machine, a git command that timed out during an upgrade was killed outright. That could leave a `.git/*.lock` file that made every later upgrade fail, or record the upgrade as done before all files were replaced. Commands that write files now get more time, on macOS and Linux git gets a chance to remove its lock files before it is killed, and the next start completes the files before the self-check without touching files you edited or deleted in between; it stops and names them in `./standin status`.
 - **Automated checks**: every push to a branch runs the full test suite on macOS, Windows and Ubuntu with Python 3.9 and 3.13, and checks that every test named in `CLAIMS.md` exists.
 - **Feishu CLI 1.0.101**: the public source of 1.0.100 and 1.0.101 was compared; the commands, flags and output standin uses did not change, so both versions work. 1.0.101 has not been run against a real account.
 - New tests: a literal `\n` restored to a line break still matches on read-back, reconciliation and approval; a fresh install is in dry-run mode and sends nothing; automatic upgrade and rollback in a CRLF checkout.
