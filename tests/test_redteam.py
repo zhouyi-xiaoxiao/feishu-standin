@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 from standin import cli, config, doctor, gate, lark as larkmod, loop, outbox, runtimes, store, worker
-from base import ENTRY
+from base import ENTRY, wait_ready
 from tickkit import AMING, BOT_CHAT, OWNER_ID, TickCase
 from world import FAKE_LARK
 
@@ -548,8 +548,7 @@ class RunLoopSafety(Base):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         pids = []
         try:
-            with open(fifo) as f:
-                f.readline()
+            wait_ready(fifo)
             with open(pid_file) as f:
                 pids = [int(p) for p in f.read().split()]
             proc.send_signal(signal.SIGHUP)

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -26,7 +27,7 @@ if HERE not in sys.path:
 from standin import clock as clockmod  # noqa: E402
 from standin import config as configmod  # noqa: E402
 from standin import lark as larkmod  # noqa: E402
-from standin import store  # noqa: E402
+from standin import store, worker  # noqa: E402
 from world import BOT_CHAT, FAKE_LARK, OWNER_ID, World, fakelark  # noqa: E402
 
 FAKE_AGENT = os.path.join(HERE, "fake_agent", "agent")
@@ -54,10 +55,18 @@ def make_ready(tmp, name="ready"):
     return path
 
 
-def wait_ready(path, timeout=20.0):
+def wait_ready(path, timeout=60.0):
+    """等假代理挂住后写来的那一行；到时间还没来就返回空串。"""
     if hasattr(os, "mkfifo"):
-        with open(path) as f:
-            return f.readline()
+        # 打开 FIFO 会一直等到有人来写；假代理没起来时到点自己写一下，免得整套测试卡死
+        guard = threading.Timer(timeout, lambda: open(path, "w").close())
+        guard.daemon = True
+        guard.start()
+        try:
+            with open(path) as f:
+                return f.readline()
+        finally:
+            guard.cancel()
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if os.path.isfile(path):
@@ -67,6 +76,17 @@ def wait_ready(path, timeout=20.0):
                 return ln
         time.sleep(0.05)
     return ""
+
+
+def gone(pid, within=5.0):
+    """进程不在了；已经死了、只等收尸的僵尸也算。刚被杀的要过一会儿才退干净，等几秒；没被杀的假代理会睡 10 分钟，不会误判。"""
+    end = time.monotonic() + within
+    while True:
+        dead = not worker.group_alive(pid) if os.name == "nt" else subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] in ("", "Z", "X", "E")
+        if dead or time.monotonic() > end:
+            return dead
+        time.sleep(0.05)
 
 
 class StandinTestCase(unittest.TestCase):

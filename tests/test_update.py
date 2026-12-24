@@ -225,6 +225,20 @@ class Interrupted(UpdateCase):
         self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
         self.assertIsNone(self.pending())
 
+    def head_moved(self, ver, extra=None, files_too=False):
+        """造出「HEAD 已到新标签、还没自检」的现场，返回 (原来的提交, 新标签的提交)。files_too：文件和索引也换成了新版；否则都还停在旧版。"""
+        old = self.head()
+        self.release(ver, extra=extra)
+        sha = git(self.origin, "rev-parse", "HEAD")
+        git(self.app, "fetch", "-q", "origin", sha)
+        git(self.app, *(("merge", "-q", "--ff-only", sha) if files_too else ("update-ref", "HEAD", sha)))
+        store.set_meta(self.db, "update_pending", json.dumps([old, "v" + ver, sha]))
+        return old, sha
+
+    def write(self, name, text, mode="w", newline="\n"):
+        with open(os.path.join(self.app, name), mode, encoding="utf-8", newline=newline) as f:
+            f.write(text)
+
     def killed_after_merge(self, broken=False):
         old = self.head()
         self.release("0.3.0", broken=broken)
@@ -260,12 +274,7 @@ class Interrupted(UpdateCase):
 
     def test_head_moved_but_files_not_written_is_completed_before_selfcheck(self):
         """HEAD 已到新标签、工作区还是旧文件（快进后退回时被停）：先补齐文件再自检，不能拿旧文件过自检、记成已升级。"""
-        old = self.head()
-        self.release("0.3.0", extra={"new.txt": "x"})
-        sha = git(self.origin, "rev-parse", "v0.3.0^{commit}")
-        git(self.app, "fetch", "-q", "origin", sha)
-        git(self.app, "update-ref", "HEAD", sha)  # 只挪 HEAD，不动文件
-        store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", sha]))
+        self.head_moved("0.3.0", {"new.txt": "x"})
         self.assertEqual(update.version_of(self.app), "0.2.0")
         res = self.run_update()
         self.assertEqual((res["result"], update.version_of(self.app)), ("updated", "0.3.0"))
@@ -277,19 +286,10 @@ class Interrupted(UpdateCase):
         """中断以后用户改过文件（新旧两版都有的，或新版才有的）：不覆盖，写明是哪个；处理完再接着做。"""
         for i, (moved, name) in enumerate(((True, "standin"), (False, "standin"), (False, "new2.txt"))):  # moved：文件已经换成新版；否则还停在旧版
             with self.subTest(moved=moved, name=name):
-                old = self.head()
                 n = "0.%d.0" % (3 + i)
-                self.release(n, extra={"new%d.txt" % i: n})
-                sha = git(self.origin, "rev-parse", "HEAD")
-                git(self.app, "fetch", "-q", "origin", sha)
-                if moved:
-                    git(self.app, "merge", "-q", "--ff-only", sha)
-                else:
-                    git(self.app, "update-ref", "HEAD", sha)
-                store.set_meta(self.db, "update_pending", json.dumps([old, "v" + n, sha]))
+                self.head_moved(n, {"new%d.txt" % i: n}, files_too=moved)
                 path = os.path.join(self.app, name)
-                with open(path, "a", encoding="utf-8", newline="\n") as f:
-                    f.write("# 我改的\n")
+                self.write(name, "# 我改的\n", "a")
                 res = self.run_update()
                 self.assertEqual((res["result"], res["why"]), ("skipped", "dirty"))
                 self.assertIn(name, res["note"])
@@ -302,12 +302,7 @@ class Interrupted(UpdateCase):
 
     def test_files_deleted_after_the_interruption_stay_deleted(self):
         """中断以后用户删掉（或改名挪走）了新旧两版都有的文件：不恢复它，写明是哪个；新版才有、还没写出来的不算。"""
-        old = self.head()
-        self.release("0.3.0", extra={"new.txt": "x"})
-        sha = git(self.origin, "rev-parse", "HEAD")
-        git(self.app, "fetch", "-q", "origin", sha)
-        git(self.app, "update-ref", "HEAD", sha)
-        store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", sha]))
+        self.head_moved("0.3.0", {"new.txt": "x"})
         path = os.path.join(self.app, "standin")
         os.remove(path)
         res = self.run_update()
@@ -320,13 +315,36 @@ class Interrupted(UpdateCase):
         self.assertEqual(self.run_update()["result"], "updated")
         self.assertEqual((update.version_of(self.app), self.pending()), ("0.3.0", None))
 
+    def test_files_the_new_version_does_not_have_are_kept(self):
+        """中断以后用户 git add 的新文件、git mv 出来的文件：新版里没有，补齐会把它们删掉，所以也停下来；照提示处理完就接着升。"""
+        self.head_moved("0.3.0")
+        mine = ["mine%d.txt" % i for i in range(5)]
+        for name in mine:
+            self.write(name, "我的")
+        git(self.app, "add", *mine)
+        git(self.app, "mv", "standin", "renamed")
+        res = self.run_update()
+        self.assertEqual((res["result"], res["why"]), ("skipped", "dirty"))
+        self.assertIn("共 7 个", res["note"])  # 只列前 5 个，写明总数
+        self.assertTrue(all(os.path.exists(os.path.join(self.app, name)) for name in mine + ["renamed"]))
+        git(self.app, "checkout", "-q", "HEAD", "--", "standin")
+        for name in mine + ["renamed"]:  # checkout 会报找不到的，移走
+            os.rename(os.path.join(self.app, name), os.path.join(self.tmp, name))
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual((git(self.app, "status", "--porcelain"), self.pending()), ("", None))
+
+    def test_new_files_already_written_are_not_taken_for_edits(self):
+        """新版才有的文件已经写好、索引还停在旧版：内容就是新版的，不算用户改的，接着补齐。CRLF 检出也一样。"""
+        for ver, crlf in (("0.3.0", False), ("0.4.0", True)):
+            with self.subTest(crlf=crlf):
+                git(self.app, "config", "core.autocrlf", str(crlf).lower())
+                self.head_moved(ver, {"new-%s.txt" % ver: "x\n"})
+                self.write("new-%s.txt" % ver, "x\n", newline="\r\n" if crlf else "\n")
+                self.assertEqual(self.run_update()["result"], "updated")
+                self.assertEqual((update.version_of(self.app), self.pending()), (ver, None))
+
     def test_files_cannot_be_completed_goes_back_to_old(self):
-        old = self.head()
-        self.release("0.3.0")
-        sha = git(self.origin, "rev-parse", "v0.3.0^{commit}")
-        git(self.app, "fetch", "-q", "origin", sha)
-        git(self.app, "update-ref", "HEAD", sha)
-        store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", sha]))
+        old, sha = self.head_moved("0.3.0")
         real = update._git
         with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("reset",) and a[-1] == sha
                                else real(root, *a, **kw)):

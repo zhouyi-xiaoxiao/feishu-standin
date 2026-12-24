@@ -12,7 +12,7 @@ from . import __version__, notify, outbox, store, worker
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 程序目录（./standin 所在）
 TAG_RE = re.compile(r"v(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
 NS = "refs/standin-update/"  # origin 的标签取到这里（强制覆盖、随 origin 删除），不碰本地 refs/tags
-FETCH_S, GIT_S, CHECK_S = 60, 30, 60
+FETCH_S, GIT_S, CHECK_S = 60, 30, 180  # 自检没过这一版就不再试，所以给足时间，免得好版本只因为机器慢被记成坏的
 WRITE_S, TERM_S = 120, 5  # 会写工作区的 git 命令多给点时间：写到一半被停最麻烦；超时先 SIGTERM，等这么久再 SIGKILL
 WHY = {"auto_off": "auto = off", "interval": "还没到检查间隔", "not_git": "程序目录不是 git 检出（下载压缩包装的不会自动升级）",
        "no_git": "找不到 git 命令", "no_origin": "没有 origin 远端", "detached": "不在分支上（游离 HEAD）", "head": "读不出当前提交",
@@ -132,12 +132,13 @@ def _rollback(root, db, cfg, now, res, old, tag, bad):
     return _note(db, now, res)
 
 def _edited(root, old, new):
-    """工作区里内容既不是旧版也不是新版的文件（用户改的、删的，或写到一半的）；只是还停在旧版、新版才有而还没写出来的不算。读不出返回 None。"""
+    """工作区里内容既不是旧版也不是新版的文件（用户改的、删的、git add 的，或写到一半的）；还停在旧版的、新版才有而还没写出来的不算。读不出返回 None。"""
     outs = [_git(root, "diff", "-z", "--name-only", "--no-renames", *a) for a in ((new,), (old,), ("--diff-filter=A", old, new))]
     if any(rc for rc, _ in outs):
         return None
-    vs_new, vs_old, added = (set(out.split("\0")) - {""} for _, out in outs)  # added 里的旧版没有，存在就不会是「还停在旧版」
-    return sorted(f for f in vs_new & (vs_old | added) if f not in added or os.path.lexists(os.path.join(root, f)))
+    vs_new, vs_old, added = (set(out.split("\0")) - {""} for _, out in outs)
+    return sorted(f for f in vs_new & (vs_old | added) if f not in added or os.path.lexists(os.path.join(root, f))
+                  and _git(root, "hash-object", "--", f) != (0, _git(root, "rev-parse", new + ":" + f)[1]))  # 索引还停在旧版时，写好了的新文件也会被 diff 列出来
 
 def _recover(root, db, cfg, now, python, cur):
     """上次升级在快进和自检之间断了：HEAD 已是新标签就把工作区对齐到它、补跑自检；还在原来的提交就把工作区退回原样；被人挪走了就只清标记。"""
@@ -146,8 +147,10 @@ def _recover(root, db, cfg, now, python, cur):
     if head == sha:  # HEAD 到了不等于文件都写完了：不对齐就会拿旧文件过自检，还记成已升级
         mine = _edited(root, old, sha)
         if mine is None or mine:  # 中断以后用户自己改过文件：不覆盖，留着标记，等用户处理完再接着做
-            return _note(db, now, dict(res, why="dirty", note="上次升级没做完；这些文件和新旧两版都不一样，没有动它们：%s。要留的先另存，再 git checkout HEAD -- 文件名，下次启动接着升"
-                                       % "、".join(mine[:5]) if mine else "上次升级没做完，git 读不出改动"))
+            return _note(db, now, dict(res, why="dirty", note="上次升级没做完；这些文件和新旧两版都不一样，没有动它们：%s%s。要留的先另存，再 git checkout "
+                                       "HEAD -- 文件名（报找不到的，新版里没有它，直接移走），下次启动接着升" % (
+                                           "、".join(mine[:5]), "，共 %d 个" % len(mine) if len(mine) > 5 else "")
+                                       if mine else "上次升级没做完，git 读不出改动"))
         if _git(root, "reset", "--quiet", "--hard", sha, timeout=WRITE_S)[0]:
             return _rollback(root, db, cfg, now, res, old, tag, False)
         return _verify(root, db, cfg, now, python, res, old, tag)

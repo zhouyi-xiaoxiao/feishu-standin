@@ -4,12 +4,11 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import threading
 import unittest
 from unittest import mock
 
-from base import FAKE_AGENT, START, StandinTestCase, make_ready, wait_ready
+from base import FAKE_AGENT, START, StandinTestCase, gone, make_ready, wait_ready
 from standin import store, worker
 from world import OWNER_ID
 
@@ -33,14 +32,6 @@ def block_lines(prompt, name):
     ctx, batch = body.split("\n<<<BATCH-%s>>>" % tag)
     lines = (ctx.split("<<<CTX-%s>>>" % tag)[1] if name == "ctx" else batch).split("\n")
     return [ln for ln in lines if ln]
-
-
-def gone(pid):
-    """进程不在了，或者只剩僵尸（已经死了，等收尸）。"""
-    if os.name == "nt":
-        return not worker.group_alive(pid)
-    st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-    return st == "" or st[0] in "ZE"
 
 
 class PromptTest(StandinTestCase):
@@ -367,10 +358,7 @@ class RunTest(StandinTestCase):
         out = {}
         t = threading.Thread(target=lambda: out.update(r=self.run_batch()))  # 线程里用不了这个连接，工人自己开
         t.start()
-        guard = threading.Timer(20, lambda: open(fifo, "w").close())  # 工人没起来时别让测试卡死
-        guard.start()
         self.assertEqual(wait_ready(fifo), "ready\n")
-        guard.cancel()
         self.assertEqual(worker.terminate_running(self.db), 1)
         t.join(30)
         r = out["r"]

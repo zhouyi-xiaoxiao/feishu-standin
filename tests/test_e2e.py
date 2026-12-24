@@ -12,7 +12,7 @@ import threading
 import unittest
 from unittest import mock
 
-from base import ENTRY, make_ready, wait_ready
+from base import ENTRY, gone, make_ready, wait_ready
 from standin import cli, config, lark as larkmod, loop, outbox, scan, store, worker
 from tickkit import AMING, OWNER_ID, TickCase
 
@@ -24,19 +24,6 @@ def _quiet_cli(*args):
 
 
 PREFIX = "我是小周的 AI 助手，先替小周回一下："
-
-
-def gone(pid):
-    if os.name == "nt":
-        return not worker.group_alive(pid)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    try:  # 已退出但还没被回收的僵尸也算没了
-        return os.waitpid(pid, os.WNOHANG)[0] == pid
-    except ChildProcessError:
-        return False
 
 
 class DryRun(TickCase):
@@ -616,14 +603,21 @@ class RunLoop(TickCase):
 
     @unittest.skipIf(os.name == "nt", "POSIX signal delivery test")
     def test_sigint_while_waiting_exits_cleanly(self):
+        before, real = signal.getsignal(signal.SIGINT), loop.tick
         t = threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT))
-        t.start()
-        rc, lines = self.run_loop()  # 间隔 60 秒：信号到的时候正在等下一轮
+
+        def tick_then_signal(*a, **k):  # 第一轮跑完再计时：早了处理函数还没装上，信号会打断整套测试
+            try:
+                return real(*a, **k)
+            finally:
+                t.start()
+        with mock.patch.object(loop, "tick", tick_then_signal):
+            rc, lines = self.run_loop()  # 间隔 60 秒：信号到的时候正在等下一轮
         t.join()
         self.assertEqual(rc, 0)
         self.assertEqual(len([x for x in lines if "轮：" in x]), 1)
         self.assertIn("已退出", lines[-1])
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)  # 处理函数还原了
+        self.assertIs(signal.getsignal(signal.SIGINT), before)  # 处理函数还原了
 
     @unittest.skipIf(os.name == "nt", "POSIX SIGTERM signal delivery test")
     def test_sigterm_kills_running_worker_and_exits(self):
@@ -634,8 +628,7 @@ class RunLoop(TickCase):
         proc = subprocess.Popen([sys.executable, ENTRY, "run"], env=self.subprocess_env(), cwd=self.tmp,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            with open(fifo) as f:  # 工人挂住了
-                f.readline()
+            wait_ready(fifo)  # 工人挂住了
             proc.send_signal(signal.SIGTERM)
             out, err = proc.communicate(timeout=60)
         finally:
@@ -693,8 +686,7 @@ class RunLoop(TickCase):
         proc = subprocess.Popen([sys.executable, ENTRY, "run"], env=self.subprocess_env(), cwd=self.tmp,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            with open(fifo) as f:  # 第一批已经起草好，第二批挂住了
-                f.readline()
+            wait_ready(fifo)  # 第一批已经起草好，第二批挂住了
             proc.send_signal(signal.SIGINT)
             out, err = proc.communicate(timeout=60)
         finally:
