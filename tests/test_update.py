@@ -45,21 +45,23 @@ class UpdateCase(StandinTestCase):
         git(self.origin, "init", "-q")
         self.release("0.2.0")
         git(self.tmp, "clone", "-q", self.origin, self.app)
+        # 被测代码的 git 会读机器上的配置（Windows 版 git 默认 autocrlf = true），造数用的不读；仓库里写死，两边口径一致
+        git(self.app, "config", "core.autocrlf", "false")
         self.cfg = self.write_config()
         self.db = self.open_db(self.cfg)
         self.addCleanup(self.db.close)
 
     def release(self, ver, tag=None, broken=False, extra=None):
-        with open(os.path.join(self.origin, "src", "standin", "__init__.py"), "w") as f:
+        with open(os.path.join(self.origin, "src", "standin", "__init__.py"), "w", encoding="utf-8", newline="\n") as f:
             f.write('__version__ = "%s"\n' % ver)
-        with open(os.path.join(self.origin, "standin"), "w") as f:
+        with open(os.path.join(self.origin, "standin"), "w", encoding="utf-8", newline="\n") as f:
             f.write(FAKE_ENTRY)
         if broken:
             open(os.path.join(self.origin, "BROKEN"), "w").close()
         elif os.path.exists(os.path.join(self.origin, "BROKEN")):
             git(self.origin, "rm", "-q", "BROKEN")
         for name, text in (extra or {}).items():
-            with open(os.path.join(self.origin, name), "w") as f:
+            with open(os.path.join(self.origin, name), "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
         git(self.origin, "add", "-A")
         git(self.origin, "commit", "-q", "-m", ver)
@@ -122,7 +124,7 @@ class Upgrade(UpdateCase):
     def test_repo_hooks_never_run(self):
         hook = os.path.join(self.app, ".git", "hooks", "post-merge")
         mark = os.path.join(self.tmp, "hook-ran")
-        with open(hook, "w") as f:
+        with open(hook, "w", encoding="utf-8", newline="\n") as f:
             f.write("#!/bin/sh\ntouch %s\n" % mark)
         os.chmod(hook, 0o755)
         self.release("0.3.0")
@@ -131,11 +133,38 @@ class Upgrade(UpdateCase):
 
     def test_untracked_files_survive_upgrade_and_rollback(self):
         keep = os.path.join(self.app, "standin.ini.local")
-        with open(keep, "w") as f:
+        with open(keep, "w", encoding="utf-8", newline="\n") as f:
             f.write("x")
         self.release("0.3.0", broken=True)
         self.assertEqual(self.run_update()["result"], "rolled_back")
         self.assertTrue(os.path.exists(keep))
+
+
+class CrlfCheckout(UpdateCase):
+    """Windows 版 git 默认 core.autocrlf = true：工作区是 CRLF、仓库里是 LF，不能当成有本地改动，升级和回滚都照常。"""
+
+    def setUp(self):
+        super().setUp()
+        self.app = os.path.join(self.tmp, "app-crlf")
+        git(self.tmp, "clone", "-q", "-c", "core.autocrlf=true", self.origin, self.app)
+
+    def worktree_bytes(self):
+        with open(os.path.join(self.app, "src", "standin", "__init__.py"), "rb") as f:
+            return f.read()
+
+    def test_upgrades(self):
+        self.assertIn(b"\r\n", self.worktree_bytes())
+        self.release("0.3.0")
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual(self.worktree_bytes(), b'__version__ = "0.3.0"\r\n')
+        self.release("0.3.1")  # 升过一次之后还能接着升
+        self.assertEqual(self.run_update()["result"], "updated")
+
+    def test_rolls_back(self):
+        before = self.head()
+        self.release("0.3.0", broken=True)
+        self.assertEqual(self.run_update()["result"], "rolled_back")
+        self.assertEqual((self.head(), self.worktree_bytes()), (before, b'__version__ = "0.2.0"\r\n'))
 
 
 class OriginOnly(UpdateCase):
@@ -222,7 +251,7 @@ class Interrupted(UpdateCase):
         old = self.head()
         self.release("0.3.0")
         store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", git(self.origin, "rev-parse", "v0.3.0")]))
-        with open(os.path.join(self.app, "standin"), "a") as f:
+        with open(os.path.join(self.app, "standin"), "a", encoding="utf-8", newline="\n") as f:
             f.write("# 写了一半\n")
         res = update.run(self.app, self.db, self.cfg, self.clock, python=sys.executable)
         self.assertEqual((res["why"], self.head()), ("merge", old))
@@ -247,16 +276,16 @@ class Interrupted(UpdateCase):
         self.assertIsNone(self.pending())
 
     def test_ignored_local_file_with_same_path_blocks_upgrade(self):
-        with open(os.path.join(self.app, ".git", "info", "exclude"), "a") as f:
+        with open(os.path.join(self.app, ".git", "info", "exclude"), "a", encoding="utf-8", newline="\n") as f:
             f.write("standin.ini\n")
         mine = os.path.join(self.app, "standin.ini")
-        with open(mine, "w") as f:
+        with open(mine, "w", encoding="utf-8", newline="\n") as f:
             f.write("我的配置")
         self.release("0.3.0", extra={"standin.ini": "仓库里的"})
         res = self.run_update()
         self.assertEqual((res["result"], res["why"]), ("skipped", "clash"))
         self.assertIn("standin.ini", update.describe(res))
-        with open(mine) as f:
+        with open(mine, encoding="utf-8") as f:
             self.assertEqual(f.read(), "我的配置")
         self.assertEqual(update.version_of(self.app), "0.2.0")
 
@@ -295,7 +324,7 @@ class Skips(UpdateCase):
 
     def test_dirty_tree(self):
         self.release("0.3.0")
-        with open(os.path.join(self.app, "standin"), "a") as f:
+        with open(os.path.join(self.app, "standin"), "a", encoding="utf-8", newline="\n") as f:
             f.write("# 本地改动\n")
         self.assertSkipped("dirty")
 
@@ -306,7 +335,7 @@ class Skips(UpdateCase):
 
     def test_local_commit_means_not_descendant(self):
         self.release("0.3.0")
-        with open(os.path.join(self.app, "mine.txt"), "w") as f:
+        with open(os.path.join(self.app, "mine.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.write("x")
         git(self.app, "add", "mine.txt")
         git(self.app, "commit", "-q", "-m", "mine")

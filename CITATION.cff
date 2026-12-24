@@ -13,12 +13,9 @@ license: MIT
 keywords:
   - feishu
   - local-first
-  - agent-gateway
   - messaging
   - privacy
   - dry-run
   - python
-  - mcp
-  - rest
   - automation
-abstract: "A local-first Feishu stand-in that drafts replies from allowlisted one-to-one chats and keeps sending behind an explicit safety gate."
+abstract: "Drafts replies to allowlisted one-to-one Feishu chats while the owner is away, under the owner's own login. Every reply passes a send gate written in code; the default mode is a dry run that sends nothing."

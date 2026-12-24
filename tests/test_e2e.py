@@ -79,6 +79,16 @@ class NotifyMode(TickCase):
         self.assertEqual(bot[0]["flags"]["--user-id"], OWNER_ID)
         self.assertIn("草稿 1", bot[0]["stdin"])
 
+    def test_restored_newlines_survive_draft_and_approval(self):
+        self.script({"mode": "auto", "text": Live.LITERAL})
+        mid = self.aming_says("两件事看一下")
+        self.tick()
+        self.assertEqual(self.drafts()[0]["text"], Live.RESTORED)
+        self.world.owner_commands_bot("发 1")
+        self.tick()
+        self.assertEqual([m["text"] for m in self.world.replies_to(mid)], [Live.RESTORED])
+        self.assertEqual((self.outbox_states(), self.locked()), (["sent"], False))
+
     def test_approve_sends_next_tick_once(self):
         mid = self.aming_says("周五的会改到几点？")
         self.tick()
@@ -106,6 +116,30 @@ class Live(TickCase):
         self.assertEqual(self.outbox_states(), ["sent"])
         cc = [c for c in self.bot_sends() if "本轮代发" in c["stdin"]]
         self.assertEqual(len(cc), 1)  # 抄送机主一条
+
+    # ---- 正文里的字面 \\n：还原成真换行再发，读回、对账、批准都拿还原后的正文比 ----
+
+    LITERAL, RESTORED = "第一件：收到\\n第二件：小周回来后看", PREFIX + "第一件：收到\n第二件：小周回来后看"
+
+    def test_restored_newlines_match_on_readback(self):
+        self.script({"mode": "auto", "text": self.LITERAL})
+        mid = self.aming_says("两件事看一下")
+        self.tick()
+        self.assertEqual([c["stdin"] for c in self.user_sends()], [self.RESTORED])
+        self.assertEqual([m["text"] for m in self.world.replies_to(mid)], [self.RESTORED])
+        self.assertEqual(self.outbox_states(), ["sent"])  # 读回一致才是 sent，不一致会是 sent_unverified 并锁会话
+        self.assertFalse(self.locked())
+
+    def test_restored_newlines_match_on_reconcile(self):
+        self.script({"mode": "auto", "text": self.LITERAL})
+        mid = self.aming_says("两件事看一下")
+        self.world.set_fault("send_timeout_but_persisted", 1)
+        self.tick()
+        self.assertEqual(self.outbox_states(), ["unknown"])
+        self.tick()
+        self.assertEqual(self.outbox_states(), ["sent"])
+        self.assertFalse(self.locked())
+        self.assertEqual([m["text"] for m in self.world.replies_to(mid)], [self.RESTORED])
 
     def test_timeout_but_persisted_locks_then_reconciles(self):
         mid = self.aming_says("在吗")

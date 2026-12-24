@@ -5,6 +5,7 @@ import contextlib
 import io
 import os
 import shlex
+import sys
 from unittest import mock
 
 from base import FAKE_AGENT, ROOT, StandinTestCase
@@ -40,6 +41,26 @@ class Init(CliCase):
             self.assertEqual(os.stat(self.ini_path).st_mode & 0o777, 0o600)
         self.assertTrue(os.path.exists(cfg.db_path))
         self.assertIn("下一步", out)
+
+    def test_fresh_install_is_dry_run_and_sends_nothing(self):
+        """刚装好、没切过模式：白名单里来了消息也只起草，一次发送命令都不调用（给机主的私信也不发）。"""
+        cmd = '"%s" "%s"' % (sys.executable, FAKE_AGENT) if os.name == "nt" else shlex.quote(FAKE_AGENT)
+        rc, out = self.cli("init", "--yes", "--name", "小周", "--lark-cmd", shlex.quote(FAKE_LARK),
+                           "--runtime", "command", "--command", cmd, "--state-dir", self.state_dir, "--timezone", "UTC")
+        self.assertEqual(rc, 0, out)
+        config.update_key(self.ini_path, "owner_aware", "wait_for_owner_s", "0")
+        self.assertEqual(self.cli("allow", self.aming)[0], 0)
+        cfg = config.load(self.ini_path)
+        self.advance(60)
+        self.world.post(self.aming, "ou_fake_aming", "周五的会改到几点？")
+        self.advance(60)
+        with mock.patch.dict(os.environ, {"STANDIN_TEST_NOW": repr(self.clock.now())}):
+            self.assertEqual(self.cli("tick")[0], 0)
+        db = self.open_db(cfg, create=False)
+        self.addCleanup(db.close)
+        self.assertEqual(store.current_mode(db, cfg), "dry-run")
+        self.assertEqual([r[0] for r in db.execute("SELECT reason_code FROM drafts")], ["not_live"])  # 确实走到了起草
+        self.assertEqual(self.world.send_calls(include_dry_run=True), [])
 
     def test_init_with_two_bot_chats_needs_bot_chat_flag(self):
         # 自己应用的机器人私聊不在列表里（还没给它发过话），只有一个对不上的旧机器人：不猜，列出候选并要求指定

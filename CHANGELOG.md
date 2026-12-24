@@ -1,5 +1,17 @@
 # 更新记录 / Changelog
 
+## 0.3.1（未发布）
+
+- **修复（Windows）**：用系统内置管理员账号（Administrator）运行时，`doctor` 不再把已经收紧的配置文件误报成「其他本机账户可能可读」。
+- **自动检查**：每次推送都在 macOS、Windows、Ubuntu 上用 Python 3.9 和 3.13 各跑一遍全套测试，并检查 `CLAIMS.md` 里点名的每个测试都存在。
+- **飞书命令行 1.0.101**：对比过 1.0.100 和 1.0.101 的公开源码，standin 用到的命令、参数和输出没有变化，两版都能用；没有在真实账号上跑过 1.0.101。
+- 新增测试：正文里的字面 `\n` 还原成换行后，读回、对账和批准仍然对得上；刚装好时默认演练、一条都不发；CRLF 检出下的自动升级和回滚。
+- 文档：README 结尾重复的英文常见问题并进 README.en.md；`llms.txt` 和 `CITATION.cff` 去掉和本仓库无关的内容（这里没有 REST 或 MCP 接口）。
+
+### 升级时注意
+
+用 `git clone` 装的会自动升到这一版，不用做任何事。发送、闸门、对账的行为和默认配置都没有变，数据库结构不变；还在演练模式的升级后仍是演练模式。
+
 ## 0.3.0（2026-12-09）
 
 ### 新增
@@ -39,6 +51,18 @@
 ---
 
 ## English
+
+### 0.3.1 (unreleased)
+
+- **Fix (Windows)**: when run as the built-in Administrator account, `doctor` no longer warns that other local accounts may read a config file that is already restricted.
+- **Automated checks**: every push runs the full test suite on macOS, Windows and Ubuntu with Python 3.9 and 3.13, and checks that every test named in `CLAIMS.md` exists.
+- **Feishu CLI 1.0.101**: the public source of 1.0.100 and 1.0.101 was compared; the commands, flags and output standin uses did not change, so both versions work. 1.0.101 has not been run against a real account.
+- New tests: a literal `\n` restored to a line break still matches on read-back, reconciliation and approval; a fresh install is in dry-run mode and sends nothing; automatic upgrade and rollback in a CRLF checkout.
+- Docs: the English questions repeated at the end of README.md moved to README.en.md; `llms.txt` and `CITATION.cff` no longer mention things this repository does not have (there is no REST or MCP interface).
+
+#### Upgrade notes
+
+Installs made with `git clone` upgrade by themselves; nothing to do. Sending, the gate, reconciliation, the default configuration and the database schema are unchanged, and an install in dry-run mode stays in dry-run mode.
 
 ### 0.3.0 (2026-12-09)
 

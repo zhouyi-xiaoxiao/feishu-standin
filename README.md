@@ -4,7 +4,7 @@
 
 你不在的时候，它以你本人的飞书身份读白名单里的一对一私聊，交给你配置的 AI 服务起草回复，回复过了一道写在代码里的发送闸门才会发出。已经有飞书命令行登录的话，可以不开机器人、不发布应用，只用这个登录好的你本人身份。
 
-版本 0.3.0。Python 3.9 以上，只用标准库，免安装。支持 macOS、Windows 和 Linux。
+版本 0.3.1。Python 3.9 以上，只用标准库，免安装。支持 macOS、Windows 和 Linux；每次推送都在这三个系统上用 Python 3.9 和 3.13 各跑一遍全套测试，结果见 [Actions](https://github.com/zhouyi-xiaoxiao/feishu-standin/actions/workflows/tests.yml)。
 
 ## 它不是什么
 
@@ -221,26 +221,10 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 
 MIT，见 [LICENSE](LICENSE)。
 
-## FAQ / Common Questions
+## 相关项目
 
-### Does it send messages automatically?
-No. The default mode is rehearsal, and every real send goes through the single `standin tick` gate after checks.
-
-### Which conversations are handled?
-Only allowlisted one-to-one chats are delegated to an agent. Group mentions and other chats are reported to the owner without an automatic reply.
-
-### Where does data leave the machine?
-The project uses the configured local Feishu CLI profile and agent runtime. Its built-in controls do not make the external service local, so review your runtime configuration before enabling live mode.
-
-### Is it a bot framework?
-No. It is designed to act through the owner's authenticated Feishu identity and preserves the repository's unofficial, rehearsal-first boundary.
-
-## Related Projects & Author
-
-This repository is part of a local-first agent and messaging portfolio.
-
-- [feishu-standin](https://github.com/zhouyi-xiaoxiao/feishu-standin)
 - [wechat-local-gateway](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway)
 - [whatsapp-local-gateway](https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway)
 - [openclaw-foundry-socialos](https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos)
-- [Zhouyi Xiaoxiao](https://zhouyixiaoxiao.com/)
+
+作者：[Zhouyi Xiaoxiao](https://zhouyixiaoxiao.com/)

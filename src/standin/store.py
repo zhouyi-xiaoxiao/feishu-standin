@@ -91,6 +91,13 @@ def win_restrict_acl(path, is_dir=False, force=False):
         if r.returncode == 0:
             _ACL_CACHE.add(key)
 
+def sddl_private(sddl, sid):
+    """SDDL 里全部允许 ACE 的主体都在 {SYSTEM, Administrators, 所有者, 当前用户} 里才算收紧；一条都没认出来不算。
+    当前用户就是内置管理员（SID 末段 500）时，Windows 导出的是缩写 LA 而不是 SID；别的用户名下出现 LA 仍然不认。"""
+    ok = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", sid} | ({"LA"} if sid.endswith("-500") else set())
+    found = set(_SDDL_ALLOW_RE.findall(sddl))
+    return bool(found) and found <= ok
+
 def win_acl_private(path):
     """导出 Windows SDDL（icacls /save），核对全部允许 ACE 的主体均在 {SY, BA, 当前用户 SID} 白名单内。"""
     if os.name != "nt":
@@ -104,9 +111,7 @@ def win_acl_private(path):
         r = subprocess.run(["icacls", path, "/save", tmp, "/q"], capture_output=True, timeout=10,
                            stdin=subprocess.DEVNULL)
         with open(tmp, encoding="utf-16-le", errors="replace") as f:
-            sddl = f.read()
-        found = set(_SDDL_ALLOW_RE.findall(sddl))
-        return r.returncode == 0 and bool(found) and found <= {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", sid}
+            return r.returncode == 0 and sddl_private(f.read(), sid)
     except (OSError, subprocess.SubprocessError):
         return False
     finally:

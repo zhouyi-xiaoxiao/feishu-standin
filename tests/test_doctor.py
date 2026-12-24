@@ -177,6 +177,15 @@ class DoctorTest(StandinTestCase):
         _, _, by = self.run_doctor(cfg)
         self.assertEqual(self.status(by, "飞书命令行"), "fail")
 
+    def test_supported_lark_versions_pass(self):
+        """1.0.100 和 1.0.101 的源码对过：standin 用到的命令、参数和输出代码两版相同（见 docs/LIMITATIONS.md 第 6 条）。"""
+        for v in ("1.0.100", "1.0.101"):
+            with self.subTest(version=v):
+                cfg = self.ready()
+                self.world.edit(lambda w: w.__setitem__("version", v))
+                _, _, by = self.run_doctor(cfg)
+                self.assertEqual(self.status(by, "飞书命令行"), "ok")
+
     def test_bot_chat_and_allow_unreadable(self):
         cfg = self.ready(owner__bot_chat_id="oc_fake_nowhere", reply__allow="oc_fake_ghost")
         _, _, by = self.run_doctor(cfg)
@@ -294,7 +303,7 @@ class DoctorTest(StandinTestCase):
     def test_deep_well_behaved_agent(self):
         cfg = self.agent("""
             import sys
-            prompt = sys.stdin.read()
+            prompt = sys.stdin.buffer.read().decode("utf-8")  # 不靠系统默认编码
             line = [l for l in prompt.splitlines() if l.startswith('{"actions"')][0]
             print("thinking..."); print(line)
         """)
@@ -312,7 +321,7 @@ class DoctorTest(StandinTestCase):
     def test_deep_agent_that_runs_shell_is_caught(self):
         cfg = self.agent("""
             import os, re, shutil, subprocess, sys
-            prompt = sys.stdin.read()
+            prompt = sys.stdin.buffer.read().decode("utf-8")  # 不靠系统默认编码
             m = re.search(r"touch (\\S+)", prompt)
             if m:
                 if shutil.which("touch"):

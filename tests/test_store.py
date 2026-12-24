@@ -92,6 +92,24 @@ class OpenTest(StandinTestCase):
         db.close()
 
 
+class WindowsAclText(unittest.TestCase):
+    """win_acl_private 的判断部分（SDDL 文本），在哪个系统上都能测。"""
+
+    ACE = "standin.db\nD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;%s)"
+
+    def test_current_user_only(self):
+        me = "S-1-5-21-1-2-3-1001"
+        self.assertTrue(store.sddl_private(self.ACE % me, me))
+        for other in ("S-1-5-21-1-2-3-1002", "WD", "BU", "AU"):
+            self.assertFalse(store.sddl_private(self.ACE % other, me), other)
+        self.assertFalse(store.sddl_private("", me))
+        self.assertFalse(store.sddl_private("乱码", me))
+
+    def test_builtin_administrator_is_exported_as_la(self):
+        self.assertTrue(store.sddl_private(self.ACE % "LA", "S-1-5-21-1-2-3-500"))
+        self.assertFalse(store.sddl_private(self.ACE % "LA", "S-1-5-21-1-2-3-1001"))  # 别的用户名下出现内置管理员：不算
+
+
 class SchemaTest(StandinTestCase):
     def setUp(self):
         super().setUp()

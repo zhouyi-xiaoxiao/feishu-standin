@@ -1,0 +1,41 @@
+name: tests
+
+# 三个系统 × 两个 Python 版本跑全套测试。测试用的飞书命令行和代理都是假的，不需要任何账号或密钥。
+on:
+  push:
+    branches: ["**"]  # 只跟分支；打标签不触发
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    # 同仓库的分支已经由 push 跑过一遍，pull_request 只用来跑从 fork 来的
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Ubuntu 写死 24.04：actions/setup-python 没有给更新的 Ubuntu 提供 Python 3.9
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Entry point starts
+        run: python standin --version
+      - name: Windows entry point starts
+        if: runner.os == 'Windows'
+        run: .\standin.cmd --version
+      - name: Every test named in CLAIMS.md exists
+        run: python -m unittest -v tests.test_claims
+      - name: Full test suite
+        run: python -m unittest discover tests

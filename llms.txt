@@ -1,35 +1,19 @@
 # feishu-standin
-> A local-first Feishu stand-in that drafts replies from allowlisted one-to-one chats and keeps sending behind an explicit safety gate.
 
-## Scope
+> Drafts replies to allowlisted one-to-one Feishu chats while you are away, under your own Feishu login. Every reply passes a send gate written in code. The default mode is a dry run that sends nothing.
 
-A local-first Feishu stand-in that drafts replies from allowlisted one-to-one chats and keeps sending behind an explicit safety gate.
+Python 3.9+, standard library only. It is a command-line program that calls the Feishu CLI (`@larksuite/cli`) and an AI command-line program you configure. It has no REST or MCP interface.
 
-## Architecture
+## Docs
 
-Repository: https://github.com/zhouyi-xiaoxiao/feishu-standin
-Local-first boundaries and existing disclaimers are authoritative.
+- [README.en.md](https://github.com/zhouyi-xiaoxiao/feishu-standin/blob/main/README.en.md): setup, modes, how to stop it
+- [README.md](https://github.com/zhouyi-xiaoxiao/feishu-standin/blob/main/README.md): the same in Chinese
+- [AGENTS.md](https://github.com/zhouyi-xiaoxiao/feishu-standin/blob/main/AGENTS.md): steps for a coding agent that installs it
+- [CLAIMS.md](https://github.com/zhouyi-xiaoxiao/feishu-standin/blob/main/CLAIMS.md): each capability and the tests behind it (Chinese)
+- [docs/LIMITATIONS.md](https://github.com/zhouyi-xiaoxiao/feishu-standin/blob/main/docs/LIMITATIONS.md): known limitations (Chinese and English)
 
-## Quickstart
+## Commands
 
-`./standin doctor`, `./standin tick --verbose`, and `python -m unittest discover -s tests`
-
-## Interfaces
-
-REST is the direct programmatic interface where documented. MCP exposes named tools for compatible agent clients. Use the repository documentation for exact routes and permissions.
-
-## Safety and privacy
-
-Keep credentials and message archives local, use only data you are entitled to process, and review the project disclaimer before enabling writes or external providers.
-
-## Related projects
-
-- feishu-standin: https://github.com/zhouyi-xiaoxiao/feishu-standin
-- wechat-local-gateway: https://github.com/zhouyi-xiaoxiao/wechat-local-gateway
-- whatsapp-local-gateway: https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway
-- openclaw-foundry-socialos: https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos
-- Author and canonical profile: https://zhouyixiaoxiao.com/
-
-## Citation
-
-- Cite feishu-standin with `CITATION.cff`.
+- `./standin doctor`: self-check
+- `./standin tick --verbose`: run one round (nothing is sent in dry-run mode)
+- `python3 -m unittest discover tests`: run the tests; no account needed
