@@ -4,7 +4,7 @@
 
 While you are away, it reads the one-to-one Feishu chats on your allowlist as you, asks the AI service you configure to draft replies, and sends a reply only after it passes a send gate written in code. If you already have a Feishu CLI login, it can run without a bot and without publishing an app, using only that logged-in identity of yours.
 
-Version 0.3.1. Python 3.9+, standard library only, no install step. macOS, Windows and Linux; every push runs the full test suite on all three with Python 3.9 and 3.13, see [Actions](https://github.com/zhouyi-xiaoxiao/feishu-standin/actions/workflows/tests.yml).
+Version 0.3.1. Python 3.9+, standard library only, no install step. macOS, Windows and Linux; every push to a branch runs the full test suite on all three with Python 3.9 and 3.13, see [Actions](https://github.com/zhouyi-xiaoxiao/feishu-standin/actions/workflows/tests.yml).
 
 ## What it is not
 
