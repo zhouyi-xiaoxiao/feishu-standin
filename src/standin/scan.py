@@ -205,6 +205,10 @@ def skip_reason(cfg, m):
         return "peer_assistant", "" if is_small_talk(cfg, auto[1]) or phrases.is_holding(auto[1], auto[0]) else auto[1]
     return "small_talk" if is_small_talk(cfg, text) else None, ""
 
+def wants_reply(cfg, m):
+    """对方发来的、要起工人处理的一条（撤回的、机器人发的、小词表里的、对方助手代回的都不算）。"""
+    return bool(m.get("message_id")) and not _ignorable(cfg, m) and skip_reason(cfg, m)[0] is None
+
 def _take(db, cfg, cid, m, ts, now, res, notes):
     """白名单会话里的一条：机主发言登记、对方的新消息入库（按 id 去重）。"""
     mid = m.get("message_id")

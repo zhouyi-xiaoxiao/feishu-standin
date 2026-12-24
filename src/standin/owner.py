@@ -224,15 +224,18 @@ def yield_pending(db, chat_id, now):
                       "messages.pos IS NOT NULL AND o.last_pos IS NOT NULL THEN messages.pos < o.last_pos "
                       "ELSE messages.ts <= o.last_ts END)", (now, chat_id)).rowcount
 
-def spoke_after(db, cfg, lark, chat_id, after_ts, after_id=None):
+def spoke_after(db, cfg, lark, chat_id, after_ts, after_id=None, since=None, seen=None):
     """发送前现读会话：after_id（时间 after_ts）之后机主说过话没有（读不全返回 None）。
-    两条都有顺序号时按顺序号比；否则读到 after_id 时按列表顺序，再不然同一分钟的也算在之后。"""
-    msgs, complete, _ = lark.read_chat(chat_id, after_ts - 60)  # 列表里的时间只到分钟
+    两条都有顺序号时按顺序号比；否则读到 after_id 时按列表顺序，再不然同一分钟的也算在之后。
+    since：从更早的时刻读起。seen：给了 dict 就记下读到的 all（全部）和 later（after_id 之后的），调用方不用再读一次。"""
+    msgs, complete, _ = lark.read_chat(chat_id, (after_ts if since is None else min(since, after_ts)) - 60)  # 列表里的时间只到分钟
     if not complete:
         return None
     idx = next((i + 1 for i, m in enumerate(msgs) if m.get("message_id") == after_id), None)
     ref = larkmod.position(msgs[idx - 1]) if idx else next(iter(db.execute(
         "SELECT pos FROM messages WHERE id = ?", (after_id,)).fetchone() or ()), None)
+    seen = {} if seen is None else seen
+    seen.update(all=msgs, later=[])
     for i, m in enumerate(msgs):
         ts, p = larkmod.parse_time(m.get("create_time")), larkmod.position(m)
         after = (p > ref if p is not None and ref is not None else i >= idx if idx is not None
@@ -240,6 +243,7 @@ def spoke_after(db, cfg, lark, chat_id, after_ts, after_id=None):
         if after and is_owner_speech(db, cfg, chat_id, m, ts):
             record_activity(db, chat_id, ts or after_ts, p)
             return True
+        seen["later"] += [m] * after
     return False
 
 def recent_context(db, cfg, lark, chat_id, batch_ids, n, now):

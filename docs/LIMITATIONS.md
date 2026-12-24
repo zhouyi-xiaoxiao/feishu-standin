@@ -51,6 +51,7 @@
 
 32. **认重复靠词表和逐字比较，不是理解。** 「不在、回来会看」这类话按词表 `src/standin/data/holding.txt` 认，多带一个词表外的字就当作有内容，照发；别的话差一个字就不算同一句。被拦下的那次，对方收不到任何回复，只有你会收到通知。只和真发出去的回复比，所以演练模式下看不到这一项的效果。只有自动测试，没有在真实账号上验证过。
 33. **对方也用 AI 助手时，要它自己写明才认得出。** 开头是「我是某某的 AI 助手」「[自动回复]」、英文「This is X's AI assistant」「Auto-reply:」这几种句式的不回，带来的内容转告你（同一句话一天只转告一次）；没写明的照常回，靠第 32 条和每小时上限兜着。真人正好用这种句式开头，也不会被回，只转告你。声明里的名字是你自己的称呼时不算：那是对方在贴回助手发过的话。只有自动测试，没有在真实账号上验证过。
+34. **改口和撤回只看发送前那一次现读。** 起草期间对方又说了话，旧回复不发，连新消息一起重写，所以会晚一轮左右；同一条消息起过 3 次工人就不再等，照发。它分不清补充和改口，只要不是「谢谢」这类小词都算又说了话。撤回只认飞书标了撤回的消息，一批里最多往前看 1 小时；发送命令已经发出之后对方再撤回、再改口，拦不住。只有自动测试，没有在真实账号上验证过。
 
 ### 没有的命令
 
@@ -105,6 +106,7 @@
 
 32. **Repeats are caught by a word list and exact comparison, not understanding.** "He's away, he'll look when he's back" is recognized with the word list `src/standin/data/holding.txt`; one extra word outside the list makes it count as content and it is sent. Any other sentence that differs by a single character is a different sentence. When a repeat is held back the other person gets no reply at all; only you are told. Replies are compared only with ones that were really sent, so a dry run never shows this. Automated tests only; not verified on a real account.
 33. **Another person's AI assistant is recognized only when it says so.** Messages that open with 「我是某某的 AI 助手」, 「[自动回复]」, "This is X's AI assistant" or "Auto-reply:" get no reply, and what they carry is forwarded to you (the same line at most once a day). An assistant that does not say so is answered as usual, held back only by item 32 and the hourly caps. A real person who happens to open a message that way is not answered either; you are told instead. An opening that carries your own name does not count: the other person is quoting something standin sent. Automated tests only; not verified on a real account.
+34. **Changes of mind and recalled messages are seen only in the one read right before sending.** If the other person says more while a reply is being drafted, that reply is not sent and is rewritten together with the new message, so it goes out about one round later; a message that has already been through 3 agent runs no longer waits. standin cannot tell an addition from a change of mind: anything other than small talk such as "thanks" counts. Only messages Feishu marks as recalled are recognized, looking back at most 1 hour within a batch; nothing can be stopped once the send command has gone out. Automated tests only; not verified on a real account.
 
 ### Commands that do not exist
 

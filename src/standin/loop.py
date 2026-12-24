@@ -260,7 +260,10 @@ def _approvals(db, cfg, lark, clock, say, cancel):
         v = batch and gate.check(db, cfg, lark, clock, batch, action, store.current_mode(db, cfg), True, cancel.is_set())
         if not v or not v.ok:
             if not v or v.disposition != "retry":  # 读不全时票据留着，下一轮再试
-                _ticket(db, clock, ap, "refused", v.code if v else "draft_changed", v and v.code == "missing_scope" and v.hint)
+                _ticket(db, clock, ap, "refused", v.code if v else "draft_changed",
+                        v and v.code in ("missing_scope", "recalled") and v.hint)
+            if v and v.code == "recalled":  # 再批准也发不了：草稿不留着
+                db.execute("UPDATE drafts SET state = 'dropped' WHERE id = ?", (ap["draft_id"],))
             continue
         _ticket(db, clock, ap, "used", None)  # 先作废票据再发：中途崩了也不会凭同一张票再发一次
         old = db.execute(  # 同一条来源、同样正文以前发过但对不上账：沿用原键，服务端 1 小时内只发一条
@@ -428,6 +431,9 @@ def _reply(db, cfg, lark, clock, batch, a, ids, say, cancel):
             _set(db, ids, now, "new", ", next_try_at = ?, attempts = max(0, attempts - 1)", (now + BACKOFF_S,))
         elif d == "redo":
             _set(db, ids, now, "new", ", result_note = ?", (v.hint,))
+        elif d == "again":
+            _set(db, v.gone, now, "skipped", ", result_note = ?", (v.code,))
+            _set(db, [i for i in ids if i not in v.gone], now, "new", ", attempts = max(0, attempts - 1)")
         elif d == "notify":
             _set(db, ids, now, "escalated", ", result_note = ?", (v.code,))
         else:
