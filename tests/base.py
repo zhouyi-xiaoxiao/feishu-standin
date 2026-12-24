@@ -5,6 +5,7 @@
 两条路径共用同一份 fakelark.main，行为和 calls.jsonl 记录一致。
 """
 
+import contextlib
 import os
 import shlex
 import shutil
@@ -38,7 +39,7 @@ TEST_TMP = os.environ.get("STANDIN_TEST_TMPDIR") or ("/tmp" if os.path.isdir("/t
 
 BASE_CONFIG = {
     "standin": {"lark_cmd": None, "lark_profile": "standin", "state_dir": None, "timezone": "UTC",
-                "language": "zh", "lark_timeout_s": "5"},
+                "language": "zh", "lark_timeout_s": "60"},  # 只是上限：很忙的机器上假命令行冷启动也可能要好几秒
     "owner": {"name": "小周", "open_id": OWNER_ID, "bot_chat_id": BOT_CHAT},
     "reply": {},
     "agent": {"runtime": "command", "command": None,
@@ -55,7 +56,7 @@ def make_ready(tmp, name="ready"):
     return path
 
 
-def wait_ready(path, timeout=60.0):
+def wait_ready(path, timeout=180.0):
     """等假代理挂住后写来的那一行；到时间还没来就返回空串。"""
     if hasattr(os, "mkfifo"):
         # 打开 FIFO 会一直等到有人来写；假代理没起来时到点自己写一下，免得整套测试卡死
@@ -76,6 +77,13 @@ def wait_ready(path, timeout=60.0):
                 return ln
         time.sleep(0.05)
     return ""
+
+
+def read_pids(path):
+    """假代理挂住以后写下的进程号（自己和孙进程）；还没写就是空的。"""
+    with contextlib.suppress(OSError), open(path) as f:
+        return [int(p) for p in f.read().split()]
+    return []
 
 
 def gone(pid, within=5.0):

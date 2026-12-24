@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest import mock
 
-from base import FAKE_AGENT, START, StandinTestCase, gone, make_ready, wait_ready
+from base import FAKE_AGENT, START, StandinTestCase, gone, make_ready, read_pids, wait_ready
 from standin import store, worker
 from world import OWNER_ID
 
@@ -326,16 +326,23 @@ class RunTest(StandinTestCase):
         self.assertNotIn("第 1 条", log)
         self.assertNotIn("abcdefgh12345678", log)
 
-    def test_timeout_kills_whole_group(self):
+    def hung_batch(self, grace, **step):
+        """跑一批会挂住的，返回 (结果, 假代理和它孙进程的号)。机器太慢、10 秒还没挂住时，多给时间再跑一次。"""
         pid_file = os.path.join(self.tmp, "pids")
-        self.script({"mode": "hang", "grandchild": True, "ignore_term": True, "pid_file": pid_file})
-        self.cfg.agent.timeout_s = 10  # 假代理冷启动在慢机器上可能要几秒，给足时间让它先挂住
-        with mock.patch.object(worker, "KILL_GRACE_S", 1):
-            r = self.run_batch()
-        self.assertEqual((r.outcome, r.error, r.started, r.counts_attempt), ("timeout", "timeout", True, True))
-        with open(pid_file) as f:
-            pids = [int(x) for x in f.read().split()]
+        self.script(dict(step, mode="hang", grandchild=True, pid_file=pid_file))
+        for limit in (10, 120):
+            self.cfg.agent.timeout_s = limit
+            with mock.patch.object(worker, "KILL_GRACE_S", grace):
+                r = self.run_batch()
+            pids = read_pids(pid_file)
+            if pids:
+                break
         self.assertEqual(len(pids), 2)
+        return r, pids
+
+    def test_timeout_kills_whole_group(self):
+        r, pids = self.hung_batch(1, ignore_term=True)
+        self.assertEqual((r.outcome, r.error, r.started, r.counts_attempt), ("timeout", "timeout", True, True))
         for pid in pids:
             self.assertTrue(gone(pid), pid)
         row = self.run_row(r.run_id)
@@ -343,14 +350,9 @@ class RunTest(StandinTestCase):
         self.assertIsNotNone(row["ended"])
 
     def test_timeout_term_is_enough_when_respected(self):
-        pid_file = os.path.join(self.tmp, "pids")
-        self.script({"mode": "hang", "grandchild": True, "pid_file": pid_file})
-        self.cfg.agent.timeout_s = 10  # 假代理冷启动在慢机器上可能要几秒，给足时间让它先挂住
-        with mock.patch.object(worker, "KILL_GRACE_S", 30):
-            r = self.run_batch()  # 宽限期 30 秒；SIGTERM 就够时这里会立刻返回
+        r, pids = self.hung_batch(30)  # 宽限期 30 秒；SIGTERM 就够时会立刻返回
         self.assertEqual(r.outcome, "timeout")
-        with open(pid_file) as f:
-            self.assertTrue(all(gone(int(x)) for x in f.read().split()))
+        self.assertTrue(all(gone(p) for p in pids))
 
     def test_stop_terminates_running_worker(self):
         fifo = make_ready(self.tmp, "ready")

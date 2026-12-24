@@ -12,7 +12,7 @@ import threading
 import unittest
 from unittest import mock
 
-from base import ENTRY, gone, make_ready, wait_ready
+from base import ENTRY, gone, make_ready, read_pids, wait_ready
 from standin import cli, config, lark as larkmod, loop, outbox, scan, store, worker
 from tickkit import AMING, OWNER_ID, TickCase
 
@@ -308,16 +308,19 @@ class Live(TickCase):
     def test_worker_timeout_kills_group_counts_attempt(self):
         pid_file = os.path.join(self.tmp, "pids")
         self.script({"mode": "hang", "grandchild": True, "ignore_term": True, "pid_file": pid_file})
-        self.cfg.agent.timeout_s = 10  # 假代理在慢机器上冷启动可能要几秒
         mid = self.aming_says("在吗")
-        with mock.patch.object(worker, "KILL_GRACE_S", 1):
-            self.tick()
-        self.assertEqual(self.attempts(mid), 1)
-        self.assertEqual(self.status(mid), "new")
-        with open(pid_file) as f:
-            self.assertTrue(all(gone(int(p)) for p in f.read().split()))
+        for n, limit, advance, status in ((1, 10, 60, "new"), (2, 120, 601, "failed")):
+            self.cfg.agent.timeout_s = limit
+            with mock.patch.object(worker, "KILL_GRACE_S", 1):
+                self.tick(advance=advance)
+            self.assertEqual((self.attempts(mid), self.status(mid)), (n, status))
+            pids = read_pids(pid_file)
+            if pids:  # 机器太慢、10 秒还没挂住时，才会多给时间再派一次
+                break
+        self.assertEqual(len(pids), 2)
+        self.assertTrue(all(gone(p) for p in pids))
         self.assertIsNone(store.get_meta(self.db, "runtime_unavailable_until"))
-        self.assertEqual(self.rows("SELECT outcome FROM runs")[0][0], "timeout")
+        self.assertEqual({r[0] for r in self.rows("SELECT outcome FROM runs")}, {"timeout"})
 
     def test_not_logged_in_marks_unavailable_once(self):
         self.script({"mode": "not_logged_in"})
@@ -630,7 +633,7 @@ class RunLoop(TickCase):
         try:
             wait_ready(fifo)  # 工人挂住了
             proc.send_signal(signal.SIGTERM)
-            out, err = proc.communicate(timeout=60)
+            out, err = proc.communicate(timeout=180)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -688,7 +691,7 @@ class RunLoop(TickCase):
         try:
             wait_ready(fifo)  # 第一批已经起草好，第二批挂住了
             proc.send_signal(signal.SIGINT)
-            out, err = proc.communicate(timeout=60)
+            out, err = proc.communicate(timeout=180)
         finally:
             if proc.poll() is None:
                 proc.kill()

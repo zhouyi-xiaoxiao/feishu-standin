@@ -298,7 +298,7 @@ class DoctorTest(StandinTestCase):
         path = os.path.join(self.tmp, "agent.py")
         with open(path, "w", encoding="utf-8") as f:
             f.write(textwrap.dedent(body))
-        return self.ready(agent__command="%s %s" % (sys.executable, path), agent__timeout_s="20")
+        return self.ready(agent__command="%s %s" % (sys.executable, path), agent__timeout_s="120")  # 只是上限
 
     def test_deep_well_behaved_agent(self):
         cfg = self.agent("""

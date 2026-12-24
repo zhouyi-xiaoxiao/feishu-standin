@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 from standin import cli, config, doctor, gate, lark as larkmod, loop, outbox, runtimes, store, worker
-from base import ENTRY, wait_ready
+from base import ENTRY, gone, wait_ready
 from tickkit import AMING, BOT_CHAT, OWNER_ID, TickCase
 from world import FAKE_LARK
 
@@ -552,9 +552,8 @@ class RunLoopSafety(Base):
             with open(pid_file) as f:
                 pids = [int(p) for p in f.read().split()]
             proc.send_signal(signal.SIGHUP)
-            proc.communicate(timeout=60)
-            time.sleep(0.5)
-            alive = [p for p in pids if _alive(p)]
+            proc.communicate(timeout=180)
+            alive = [p for p in pids if not gone(p)]
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -562,14 +561,6 @@ class RunLoopSafety(Base):
                 with contextlib.suppress(OSError):
                     os.killpg(p, signal.SIGKILL)
         self.assertEqual(alive, [], "工人进程组在主进程退出后还活着")
-
-
-def _alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 # ---- 看状态的命令不带 ok、演练回执、认机器人私聊、白名单外按间隔读、Claude 工人参数 ----
