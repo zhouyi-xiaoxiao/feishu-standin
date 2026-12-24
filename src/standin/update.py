@@ -13,13 +13,15 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 TAG_RE = re.compile(r"v(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
 NS = "refs/standin-update/"  # origin 的标签取到这里（强制覆盖、随 origin 删除），不碰本地 refs/tags
 FETCH_S, GIT_S, CHECK_S = 60, 30, 60
+WRITE_S, TERM_S = 120, 5  # 会写工作区的 git 命令多给点时间：写到一半被停最麻烦；超时先 SIGTERM，等这么久再 SIGKILL
 WHY = {"auto_off": "auto = off", "interval": "还没到检查间隔", "not_git": "程序目录不是 git 检出（下载压缩包装的不会自动升级）",
        "no_git": "找不到 git 命令", "no_origin": "没有 origin 远端", "detached": "不在分支上（游离 HEAD）", "head": "读不出当前提交",
        "dirty": "被跟踪的文件有本地改动", "busy": "有在途的发送或在跑的工人", "fetch": "取标签失败", "merge": "快进失败，已退回原来的提交",
        "not_descendant": "新标签不是当前提交的后代，只做快进", "clash": "新版本要放的文件和你本地没提交的文件同名，不覆盖"}
 
 def _git(root, *args, timeout=GIT_S):
-    """不经 shell、带超时、不弹交互：脱离控制终端（ssh 要口令、问主机指纹时直接失败），超时连子进程（ssh 等）一起杀。"""
+    """不经 shell、带超时、不弹交互：脱离控制终端（ssh 要口令、问主机指纹时直接失败），超时连子进程（ssh 等）一起杀。
+    先 SIGTERM：git 收到它会删掉自己的 .lock 文件；直接 SIGKILL 会把锁留下，之后每条 git 命令都失败（Windows 上只有 taskkill /F，做不到这一步）。"""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}  # 环境里的 GIT_DIR 之类不能把操作引到别处
     env.update(GIT_TERMINAL_PROMPT="0", SSH_ASKPASS_REQUIRE="never")
     null_hooks = "NUL" if os.name == "nt" else "/dev/null"
@@ -33,6 +35,9 @@ def _git(root, *args, timeout=GIT_S):
     except (OSError, subprocess.SubprocessError):  # 含超时：git 和它起的 ssh 等在同一个进程组里，一起杀掉
         with contextlib.suppress(OSError, AttributeError):
             if p is not None:
+                worker._killpg(p.pid, signal.SIGTERM)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    p.wait(TERM_S)
                 worker._killpg(p.pid, worker.SIGKILL)
                 p.communicate()
     return 1, ""
@@ -100,7 +105,7 @@ def run(root, db, cfg, clock, check=False, python=None):
     if rc or rc2 or not old or clash:  # 被 .gitignore 忽略的本地文件（例如配置）git 会直接覆盖，先拦下
         return _note(db, now, dict(res, result="skipped", why="clash" if clash else "head", note="、".join(clash[:5])))
     store.set_meta(db, "update_pending", json.dumps([old, tag, sha]))  # 中途被杀，下次启动认得出这次没做完
-    if _git(root, "merge", "--ff-only", "--quiet", sha)[0]:
+    if _git(root, "merge", "--ff-only", "--quiet", sha, timeout=WRITE_S)[0]:
         return _rollback(root, db, cfg, now, dict(res, result="skipped", why="merge"), old, tag, False)
     return _verify(root, db, cfg, now, python, res, old, tag)
 
@@ -114,7 +119,7 @@ def _verify(root, db, cfg, now, python, res, old, tag):
 
 def _rollback(root, db, cfg, now, res, old, tag, bad):
     """回到 old（只在 HEAD 是 old 或新标签时调；被跟踪的文件升级前是干净的，所以 reset --hard 安全）。核对返回码和结果。"""
-    ok = not _git(root, "reset", "--quiet", "--hard", old)[0] and _git(root, "rev-parse", "HEAD")[1] == old
+    ok = not _git(root, "reset", "--quiet", "--hard", old, timeout=WRITE_S)[0] and _git(root, "rev-parse", "HEAD")[1] == old
     if bad:  # 坏标签不再试
         store.set_meta(db, "update_bad_tags", " ".join(sorted({tag, *(store.get_meta(db, "update_bad_tags") or "").split()})))
     db.execute("DELETE FROM meta WHERE k = 'update_pending' AND ?", (ok,))  # 退不回去就留着标记：下次启动再试
@@ -127,10 +132,12 @@ def _rollback(root, db, cfg, now, res, old, tag, bad):
     return _note(db, now, res)
 
 def _recover(root, db, cfg, now, python, cur):
-    """上次升级在快进和自检之间断了：HEAD 已是新标签就补跑自检，还在原来的提交就把工作区退回原样，被人挪走了就只清标记。"""
+    """上次升级在快进和自检之间断了：HEAD 已是新标签就把工作区对齐到它、补跑自检；还在原来的提交就把工作区退回原样；被人挪走了就只清标记。"""
     old, tag, sha = json.loads(store.get_meta(db, "update_pending"))
     head, res = _git(root, "rev-parse", "HEAD")[1], {"result": "skipped", "why": "merge", "from": cur, "to": tag[1:]}
-    if head == sha:
+    if head == sha:  # HEAD 到了不等于文件都写完了：不对齐就会拿旧文件过自检，还记成已升级
+        if _git(root, "reset", "--quiet", "--hard", sha, timeout=WRITE_S)[0]:
+            return _rollback(root, db, cfg, now, res, old, tag, False)
         return _verify(root, db, cfg, now, python, res, old, tag)
     if head == old:
         return _rollback(root, db, cfg, now, res, old, tag, False)

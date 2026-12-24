@@ -3,6 +3,7 @@
 ## 0.3.1（未发布）
 
 - **修复（Windows）**：用系统内置管理员账号（Administrator）运行时，`doctor` 不再把已经收紧的配置文件误报成「其他本机账户可能可读」。
+- **修复（自动升级）**：机器很慢、升级里的 git 命令超时被停掉时，以前会留下 `.git/*.lock`，之后的升级都失败；还可能文件没换完就记成已升级。现在写文件的命令多给时间，macOS 和 Linux 上先让 git 自己清理锁文件再停；下次启动先把文件补齐再自检。
 - **自动检查**：每次推送都在 macOS、Windows、Ubuntu 上用 Python 3.9 和 3.13 各跑一遍全套测试，并检查 `CLAIMS.md` 里点名的每个测试都存在。
 - **飞书命令行 1.0.101**：对比过 1.0.100 和 1.0.101 的公开源码，standin 用到的命令、参数和输出没有变化，两版都能用；没有在真实账号上跑过 1.0.101。
 - 新增测试：正文里的字面 `\n` 还原成换行后，读回、对账和批准仍然对得上；刚装好时默认演练、一条都不发；CRLF 检出下的自动升级和回滚。
@@ -11,6 +12,8 @@
 ### 升级时注意
 
 用 `git clone` 装的会自动升到这一版，不用做任何事。发送、闸门、对账的行为和默认配置都没有变，数据库结构不变；还在演练模式的升级后仍是演练模式。
+
+升到这一版的过程由你现在装的旧版执行，上面那条自动升级的修复从下一次升级起才生效。如果 `./standin status` 说升级失败、没能退回，或者说已升级而 `./standin --version` 还是旧的：先确认没有别的 git 在这个目录里跑，删掉 `.git/HEAD.lock`、`.git/index.lock`（有的话），再运行 `git reset --hard HEAD`。如果说新版本要放的文件和本地文件同名，而列出的文件不是你建的，那是上次没升完留下的，删掉它们，下次检查时会再升。
 
 ## 0.3.0（2026-12-09）
 
@@ -55,6 +58,7 @@
 ### 0.3.1 (unreleased)
 
 - **Fix (Windows)**: when run as the built-in Administrator account, `doctor` no longer warns that other local accounts may read a config file that is already restricted.
+- **Fix (automatic upgrade)**: on a very slow machine, a git command that timed out during an upgrade was killed outright. That could leave a `.git/*.lock` file that made every later upgrade fail, or record the upgrade as done before all files were replaced. Commands that write files now get more time, on macOS and Linux git gets a chance to remove its lock files before it is killed, and the next start completes the files before the self-check.
 - **Automated checks**: every push runs the full test suite on macOS, Windows and Ubuntu with Python 3.9 and 3.13, and checks that every test named in `CLAIMS.md` exists.
 - **Feishu CLI 1.0.101**: the public source of 1.0.100 and 1.0.101 was compared; the commands, flags and output standin uses did not change, so both versions work. 1.0.101 has not been run against a real account.
 - New tests: a literal `\n` restored to a line break still matches on read-back, reconciliation and approval; a fresh install is in dry-run mode and sends nothing; automatic upgrade and rollback in a CRLF checkout.
@@ -63,6 +67,8 @@
 #### Upgrade notes
 
 Installs made with `git clone` upgrade by themselves; nothing to do. Sending, the gate, reconciliation, the default configuration and the database schema are unchanged, and an install in dry-run mode stays in dry-run mode.
+
+The upgrade to this version is carried out by the version you have now, so the automatic-upgrade fix takes effect from the next upgrade on. If `./standin status` says the upgrade failed and could not be undone, or says it is done while `./standin --version` still shows the old version: make sure no other git process is using the directory, delete `.git/HEAD.lock` and `.git/index.lock` if they exist, then run `git reset --hard HEAD`. If it says the new version contains files with the same names as local files, and you did not create the listed files, they are left over from an unfinished upgrade: delete them and the next check will upgrade again.
 
 ### 0.3.0 (2026-12-09)
 

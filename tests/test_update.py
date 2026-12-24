@@ -258,6 +258,35 @@ class Interrupted(UpdateCase):
         self.assertEqual(git(self.app, "status", "--porcelain", "--untracked-files=no"), "")
         self.assertIsNone(self.pending())
 
+    def test_head_moved_but_files_not_written_is_completed_before_selfcheck(self):
+        """HEAD 已到新标签、工作区还是旧文件（快进后退回时被停）：先补齐文件再自检，不能拿旧文件过自检、记成已升级。"""
+        old = self.head()
+        self.release("0.3.0", extra={"new.txt": "x"})
+        sha = git(self.origin, "rev-parse", "v0.3.0^{commit}")
+        git(self.app, "fetch", "-q", "origin", sha)
+        git(self.app, "update-ref", "HEAD", sha)  # 只挪 HEAD，不动文件
+        store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", sha]))
+        self.assertEqual(update.version_of(self.app), "0.2.0")
+        res = self.run_update()
+        self.assertEqual((res["result"], update.version_of(self.app)), ("updated", "0.3.0"))
+        self.assertTrue(os.path.exists(os.path.join(self.app, "new.txt")))
+        self.assertEqual(git(self.app, "status", "--porcelain", "--untracked-files=no"), "")
+        self.assertIsNone(self.pending())
+
+    def test_files_cannot_be_completed_goes_back_to_old(self):
+        old = self.head()
+        self.release("0.3.0")
+        sha = git(self.origin, "rev-parse", "v0.3.0^{commit}")
+        git(self.app, "fetch", "-q", "origin", sha)
+        git(self.app, "update-ref", "HEAD", sha)
+        store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", sha]))
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("reset",) and a[-1] == sha
+                               else real(root, *a, **kw)):
+            res = self.run_update()
+        self.assertEqual((res["result"], res["why"], self.head()), ("skipped", "merge", old))
+        self.assertIsNone(self.pending())
+
     def test_failed_rollback_is_reported_not_hidden(self):
         before = self.head()
         self.release("0.3.0", broken=True)
@@ -306,6 +335,26 @@ class GitCalls(UpdateCase):
             time.sleep(0.1)
         else:
             self.fail("git 的子进程超时后还活着")
+
+    def test_timeout_lets_git_clean_up_its_lock_files_first(self):
+        """超时先发 SIGTERM，git 能删掉自己的 .lock；不理 SIGTERM 的照样杀掉。"""
+        mark, pidfile = os.path.join(self.tmp, "cleaned"), os.path.join(self.tmp, "stubborn.pid")
+        rc, _ = update._git(self.app, "-c", "alias.tidy=!trap 'touch %s; exit 1' TERM; sleep 30 & wait" % mark, "tidy", timeout=2)
+        self.assertEqual(rc, 1)
+        self.assertTrue(os.path.exists(mark))
+        with mock.patch.object(update, "TERM_S", 1):
+            update._git(self.app, "-c", "alias.stubborn=!trap '' TERM; echo $$ > %s; while :; do sleep 1; done" % pidfile,
+                        "stubborn", timeout=2)
+        with open(pidfile, encoding="utf-8") as f:
+            pid = int(f.read())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("不理 SIGTERM 的子进程还活着")
 
     def test_runs_without_a_controlling_terminal(self):
         rc, out = update._git(self.app, "-c", "alias.tty=!ps -o tty= -p $$", "tty")
