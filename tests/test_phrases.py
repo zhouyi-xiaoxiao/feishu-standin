@@ -1,4 +1,4 @@
-"""认得出「不在、回来会看」这类没有内容的话，又不把有内容的话当成它。人名全部虚构。"""
+"""认得出「不在、回来会看」这类没有内容的话、对方的 AI 助手代回的话，又不把别的话当成它们。人名全部虚构。"""
 
 import unittest
 
@@ -42,6 +42,51 @@ class Holding(unittest.TestCase):
 
     def test_long_text_is_quick(self):
         self.assertFalse(phrases.is_holding("看看" * 2000 + "合同", "小周"))
+
+
+class AutoReply(unittest.TestCase):
+    DECLARED = {  # 消息 -> 去掉声明以后剩下的内容
+        "我是阿明的 AI 助手，先替阿明回一下：合同已经发到你邮箱了。": "合同已经发到你邮箱了。",
+        "（我是阿明的AI助手）合同已经发了": "合同已经发了",
+        "你好，我是阿明的智能助理，他现在不在": "他现在不在",
+        "您好！这里是阿明的人工智能助手。阿明在开会": "阿明在开会",
+        "我是 AI 助手，代阿明回复：三点见": "三点见",
+        "我是阿明的AI助手替他回一下：三点见": "三点见",
+        "我是阿明的 AI 助手": "",
+        "我是阿明的 AI 助手，合同我已经回给你了，地址：公共盘": "合同我已经回给你了，地址：公共盘",
+        "我是阿明的 AI 助手，阿明说合同 10:30 前发你": "阿明说合同 10:30 前发你",
+        "【自动回复】我正在休假，下周一回来": "我正在休假，下周一回来",
+        "自动回复：我不在工位": "我不在工位",
+        "This is Aming's AI assistant, replying for Aming: he is in a meeting": "he is in a meeting",
+        "Hi, I’m Aming's AI assistant. The contract is signed.": "The contract is signed.",
+        "I am an AI assistant.": "",
+        "Auto-reply: I am on leave": "I am on leave",
+    }
+    PEOPLE = (
+        "我是想问你的 AI 助手，怎么装", "你的 AI 助手回我说你在开会，什么时候有空？", "我们的 AI 助手项目什么时候上线？",
+        "这是我写的 AI 助手，你看看", "这是新的 AI 助手，你试试", "我是 AI 助手项目的负责人阿红", "我是负责 AI 助手的阿红",
+        "我是做 AI 助手的，想聊聊合作", "我是阿明的 AI 助手吗？", "我是你的 AI 助手，有什么可以帮你", "我是智能助手产品经理阿红",
+        "我是小周的 AI 助手，先替小周回一下：三点。——这是你本人发的吗？", "自动回复怎么关？", "我是阿明的助理阿红，找小周对一下时间",
+        "我是阿明", "我是新来的，AI 助手怎么用", "我是想问问阿红的 AI 助手，怎么装的", "你好，AI 助手那个需求排期了吗",
+        "我是 AI 助手代表处的阿红", "我是看了你写的 AI 助手，觉得不错", "", "This is my AI assistant, what do you think?",
+        "This is Bob's AI assistant project, any thoughts?", "I'm an AI assistant developer",
+    )
+
+    def test_declared_assistants(self):
+        for t, rest in self.DECLARED.items():
+            got = phrases.auto_reply(t, "小周")
+            self.assertIsNotNone(got, t)
+            self.assertEqual(got[1], rest, t)
+        self.assertEqual(phrases.auto_reply("我是阿明的 AI 助手，先替阿明回一下：好", "小周")[0], "阿明")
+
+    def test_people_talking_about_assistants(self):
+        for t in self.PEOPLE:
+            self.assertIsNone(phrases.auto_reply(t, "小周"), t)
+        self.assertIsNone(phrases.auto_reply("This is Xiao Zhou's AI assistant, replying for Xiao Zhou: 3pm. Did you send this?", "Xiao Zhou"))
+
+    def test_long_text_is_quick(self):
+        for t in ("我是" + "阿" * 20000 + "的 AI 助手", "this is " + "a b " * 5000, "我是阿明的 AI 助手，" + "回" * 20000):
+            phrases.auto_reply(t, "小周")
 
 
 if __name__ == "__main__":

@@ -1,18 +1,40 @@
-"""不用模型就认得出的几种话：没有内容的「他不在、回来会看」。
+"""不用模型就认得出的几种话：没有内容的「他不在、回来会看」，对方的 AI 助手代回的消息。
 
-管：词表 data/holding.txt 的读取和匹配，切词（扫描的小词表也用它）。不管：认出来以后怎么办（由调用方定）。
-按词表认会漏（换个生僻说法就认不出），但不容易误认：整句里只要多出一个词表外的字，就当作有内容。
+管：词表 data/holding.txt 的读取和匹配，切词（扫描的小词表也用它），对方助手的自我声明。不管：认出来以后怎么办（由调用方定）。
+按词表和固定句式认会漏（换个生僻说法就认不出），但不容易误认：空话里只要多出一个词表外的字，就当作有内容。
 """
 
 import functools, os, re, unicodedata
 
 HOLDING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "holding.txt")
 WORD_MAX = 16  # 词表里最长的词（去掉空白和标点以后）
+_END = r"[,，.。:：;；!！()（）\[\]【】\n]"
+_AUTO_RE = re.compile(
+    # 开头的括号和招呼可有可无；名字里不许有你、我、想、问这类字：「我是想问你的 AI 助手怎么装」不算
+    r"[\s(（\[【]*(?:(?:你好|您好|hi|hello)[\s,，.。!！~～]*)?(?:"
+    r"(?:我是|这里是|这边是)\s*(?:(?P<zh>[^\s,，.。:：;；、?？!！你您我想问说看用装要找做写给在帮]{1,12})\s*的\s*)?"
+    # 后面要断句或者接「代回、替、先」：「我是 AI 助手项目的负责人」不算
+    r"(?:ai|人工智能|智能)\s*(?:助手|助理|秘书|分身)(?=\s*(?:$|" + _END + r"|代[回为替发]|替|先|自动))"
+    r"|(?:this is|i'm|i am)\s+(?:(?P<en>[^,.:;!?\n]{1,40}?)'s|an)\s+(?:ai|virtual|automated)\s+assistant"
+    r"(?=\s*(?:$|" + _END + r"|repl|respon))"
+    r"|(?:自动回复|automatic reply|auto[- ]?reply)\s*[\]】)）:：])", re.I)
+# 声明后面那半句「先替某某回一下：」，同一个分句里才算，免得把正文开头也去掉
+_AUTO_LEAD_RE = re.compile(r"(?:\s|" + _END + r")*(?:[^,，.。:：\n]{0,20}?(?:代|替|回一下|回复|回答|repl|respon)[^,，.。:：\n]{0,20}[:：])?[\s:：]*", re.I)
 
 def is_holding(text, name):
     """整条只是「他不在、回来会看、我转告他」，没有别的内容。name 是「他」的称呼。"""
     w, s = _holding(), _plain(text, name)
     return any(x in s for x in w["away"] | w["later"]) and segments(s, w["away"] | w["later"] | w["filler"])
+
+def auto_reply(text, me):
+    """对方的消息开头就写明是 AI 助手代回的、或带「自动回复」标记：返回 (替谁回的, 声明后面的内容)，不是就返回 None。
+    声明里的名字是机主自己（me）的不算：那是对方贴回我们发过的话。"""
+    s = str(text or "").replace("\u2019", "'").strip()
+    m = _AUTO_RE.match(s)
+    who = (m.group("zh") or m.group("en") or "").strip() if m else ""
+    if not m or who and who.lower() == str(me or "").strip().lower():
+        return None
+    return who, s[_AUTO_LEAD_RE.match(s, m.end()).end():].strip()  # 「先替某某回一下：」也去掉
 
 def length(text):
     """一个汉字、一个英文词各算一个字，标点也算。"""

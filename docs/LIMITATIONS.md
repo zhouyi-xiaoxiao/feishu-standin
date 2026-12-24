@@ -50,6 +50,7 @@
 ### 少说废话、不漏事
 
 32. **认重复靠词表和逐字比较，不是理解。** 「不在、回来会看」这类话按词表 `src/standin/data/holding.txt` 认，多带一个词表外的字就当作有内容，照发；别的话差一个字就不算同一句。被拦下的那次，对方收不到任何回复，只有你会收到通知。只和真发出去的回复比，所以演练模式下看不到这一项的效果。只有自动测试，没有在真实账号上验证过。
+33. **对方也用 AI 助手时，要它自己写明才认得出。** 开头是「我是某某的 AI 助手」「[自动回复]」、英文「This is X's AI assistant」「Auto-reply:」这几种句式的不回，带来的内容转告你（同一句话一天只转告一次）；没写明的照常回，靠第 32 条和每小时上限兜着。真人正好用这种句式开头，也不会被回，只转告你。声明里的名字是你自己的称呼时不算：那是对方在贴回助手发过的话。只有自动测试，没有在真实账号上验证过。
 
 ### 没有的命令
 
@@ -103,6 +104,7 @@
 ### Less noise, fewer dropped threads
 
 32. **Repeats are caught by a word list and exact comparison, not understanding.** "He's away, he'll look when he's back" is recognized with the word list `src/standin/data/holding.txt`; one extra word outside the list makes it count as content and it is sent. Any other sentence that differs by a single character is a different sentence. When a repeat is held back the other person gets no reply at all; only you are told. Replies are compared only with ones that were really sent, so a dry run never shows this. Automated tests only; not verified on a real account.
+33. **Another person's AI assistant is recognized only when it says so.** Messages that open with 「我是某某的 AI 助手」, 「[自动回复]」, "This is X's AI assistant" or "Auto-reply:" get no reply, and what they carry is forwarded to you (the same line at most once a day). An assistant that does not say so is answered as usual, held back only by item 32 and the hourly caps. A real person who happens to open a message that way is not answered either; you are told instead. An opening that carries your own name does not count: the other person is quoting something standin sent. Automated tests only; not verified on a real account.
 
 ### Commands that do not exist
 
