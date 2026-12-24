@@ -43,7 +43,7 @@ BASE_CONFIG = {
     "owner": {"name": "小周", "open_id": OWNER_ID, "bot_chat_id": BOT_CHAT},
     "reply": {},
     "agent": {"runtime": "command", "command": None,
-              "env_passthrough": "FAKE_AGENT_SCRIPT FAKE_AGENT_STATE FAKE_AGENT_CALLS"},
+              "env_passthrough": "FAKE_AGENT_SCRIPT FAKE_AGENT_STATE FAKE_AGENT_CALLS PYTHONDONTWRITEBYTECODE"},
     "owner_aware": {},
     "update": {"auto": "off"},  # 测试里绝不碰真实仓库；静默升级的测试用临时目录里的本地仓库
 }
@@ -112,7 +112,10 @@ class StandinTestCase(unittest.TestCase):
         env = {"HOME": self.home, "USERPROFILE": self.home, "FAKE_LARK_WORLD": self.world.path,
                "STANDIN_CONFIG": self.ini_path,
                "FAKE_AGENT_STATE": os.path.join(self.tmp, "agent.state"),
-               "FAKE_AGENT_CALLS": os.path.join(self.tmp, "agent.calls.jsonl"), "STANDIN_AUTO_UPDATE": "off"}
+               "FAKE_AGENT_CALLS": os.path.join(self.tmp, "agent.calls.jsonl"), "STANDIN_AUTO_UPDATE": "off",
+               # 苹果自带的 Python 把标准库的字节码缓存写进 HOME；这里每个用例的 HOME 都是新的，
+               # 不关掉的话假代理每起一次多写四十来个小文件，盘忙的时候要几十秒
+               "PYTHONDONTWRITEBYTECODE": "1"}
         self._env = mock.patch.dict(os.environ, env)
         self._env.start()
         for k in ("STANDIN_TEST_CRASH_AT", "STANDIN_TEST_NOW", "FAKE_LARK_CALLS", "FAKE_AGENT_SCRIPT"):
