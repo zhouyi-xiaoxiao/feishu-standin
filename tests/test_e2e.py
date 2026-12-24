@@ -321,7 +321,7 @@ class Live(TickCase):
     def test_worker_timeout_kills_group_counts_attempt(self):
         pid_file = os.path.join(self.tmp, "pids")
         self.script({"mode": "hang", "grandchild": True, "ignore_term": True, "pid_file": pid_file})
-        self.cfg.agent.timeout_s = 3  # 假代理在慢机器上冷启动要一秒多
+        self.cfg.agent.timeout_s = 10  # 假代理在慢机器上冷启动可能要几秒
         mid = self.aming_says("在吗")
         with mock.patch.object(worker, "KILL_GRACE_S", 1):
             self.tick()

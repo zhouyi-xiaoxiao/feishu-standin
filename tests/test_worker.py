@@ -338,7 +338,7 @@ class RunTest(StandinTestCase):
     def test_timeout_kills_whole_group(self):
         pid_file = os.path.join(self.tmp, "pids")
         self.script({"mode": "hang", "grandchild": True, "ignore_term": True, "pid_file": pid_file})
-        self.cfg.agent.timeout_s = 3  # 假代理冷启动在慢机器上可能要一秒多，给足时间让它先挂住
+        self.cfg.agent.timeout_s = 10  # 假代理冷启动在慢机器上可能要几秒，给足时间让它先挂住
         with mock.patch.object(worker, "KILL_GRACE_S", 1):
             r = self.run_batch()
         self.assertEqual((r.outcome, r.error, r.started, r.counts_attempt), ("timeout", "timeout", True, True))
@@ -354,7 +354,7 @@ class RunTest(StandinTestCase):
     def test_timeout_term_is_enough_when_respected(self):
         pid_file = os.path.join(self.tmp, "pids")
         self.script({"mode": "hang", "grandchild": True, "pid_file": pid_file})
-        self.cfg.agent.timeout_s = 3  # 假代理冷启动在慢机器上可能要一秒多，给足时间让它先挂住
+        self.cfg.agent.timeout_s = 10  # 假代理冷启动在慢机器上可能要几秒，给足时间让它先挂住
         with mock.patch.object(worker, "KILL_GRACE_S", 30):
             r = self.run_batch()  # 宽限期 30 秒；SIGTERM 就够时这里会立刻返回
         self.assertEqual(r.outcome, "timeout")
