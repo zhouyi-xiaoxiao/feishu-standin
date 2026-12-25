@@ -131,7 +131,7 @@ def _rollback(root, db, cfg, now, res, old, tag, sha, bad):
     db.execute("DELETE FROM meta WHERE k = 'update_pending' AND ?", (ok and _sweep(root, old, sha),))  # 没退干净就留着标记：下次启动再试
     if not ok:  # 文件和旧版一样的（例如只是留着锁）照常运行；停住时按状态通知，免得被同一标签以前的通知挡掉
         res = dict(res, result="rollback_failed", hold=head != old or _git(root, "diff", "--quiet", old)[0] != 0)
-        text = "自动升级到 %s 失败，而且没能退回原来的版本。修法：确认没有别的 git 在跑，删掉 .git/index.lock（有的话），再运行 git -C %s reset --hard %s%s" % (
+        text = "自动升级到 %s 失败，而且没能退回原来的版本。修法：确认没有别的 git 在跑，删掉 .git/index.lock（有的话），下一轮会自己退回；没有这个文件还退不了的，停掉 standin 再运行 git -C %s reset --hard %s%s" % (
             tag[1:], shlex.quote(root), old, "。退回之前不派工人、不发送" if res["hold"] else "")
         if res["hold"]:
             notify.alert(db, now, "update_stuck", True, text)

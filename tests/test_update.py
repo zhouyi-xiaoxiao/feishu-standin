@@ -256,7 +256,7 @@ class Interrupted(UpdateCase):
 
     def test_killed_after_merge_with_bad_release_rolls_back(self):
         old, res = self.killed_after_merge(broken=True)
-        self.assertEqual((res["result"], self.head()), ("rolled_back", old))
+        self.assertEqual((res["result"], self.head(), res["restart"]), ("rolled_back", old, True))  # 这个进程载入的是没过自检的代码
         self.assertIn("v0.3.0", store.get_meta(self.db, "update_bad_tags"))
         self.assertIsNone(self.pending())
 
