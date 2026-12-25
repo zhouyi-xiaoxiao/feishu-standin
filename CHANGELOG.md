@@ -12,7 +12,7 @@
 
 ### 升级时注意
 
-用 `git clone` 装的会自动升到这一版，不用做任何事。发送、闸门、对账的行为和默认配置都没有变，数据库结构不变；还在演练模式的升级后仍是演练模式。
+用 `git clone` 装的会自动升到这一版，不用做任何事。除了上面说的「停在没过自检的版本上时不发送」，发送、闸门、对账的行为和默认配置都没有变，数据库结构不变；还在演练模式的升级后仍是演练模式。
 
 升到这一版的过程由你现在装的旧版执行，上面两条自动升级的修复从下一次升级起才生效。一般不用管；`./standin status` 里要是出现下面几种情况，照着做：
 
@@ -72,7 +72,7 @@
 
 #### Upgrade notes
 
-Installs made with `git clone` upgrade by themselves; nothing to do. Sending, the gate, reconciliation, the default configuration and the database schema are unchanged, and an install in dry-run mode stays in dry-run mode.
+Installs made with `git clone` upgrade by themselves; nothing to do. Apart from not sending while stopped on a version that has not passed its self-check (see above), sending, the gate, reconciliation, the default configuration and the database schema are unchanged, and an install in dry-run mode stays in dry-run mode.
 
 The upgrade to this version is carried out by the version you have now, so the two automatic-upgrade fixes take effect from the next upgrade on. Normally there is nothing to do. If `./standin status` shows one of these:
 
