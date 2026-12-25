@@ -1,6 +1,6 @@
 # 更新记录 / Changelog
 
-## 0.3.1（未发布）
+## 0.3.1（2026-12-25）
 
 - **修复（Windows）**：用本机内置管理员账号（Administrator）运行时，`doctor` 不再把已经收紧的配置文件误报成「其他本机账户可能可读」。
 - **修复（自动升级）**：机器很慢、升级里的 git 命令超时被停掉时，以前会留下 `.git/*.lock`，之后的升级都失败；还可能文件没换完就记成已升级。现在写文件的命令和升级后的自检都多给时间，macOS 和 Linux 上先让 git 自己清理锁文件再停（Windows 上仍是直接停掉，锁文件可能留下，要手动删）。已经切到新版本、文件还没换全的，下次启动先补齐再自检；和新旧两版都不一样的文件（你改过、删掉的，或只写了一半的）不动，停下来通知你一次，在 `./standin status` 里写明是哪些，处理好之前不派工人、不发送。自检没过、退到一半被打断的，下次启动接着退，退完那一轮不派工人、不发送；留着 `.git/index.lock` 退不了、程序文件又不是完整旧版的，停住并通知你，删掉它就接着退；还没切过去的和以前一样退回原来的版本。这两种退回都会盖掉中断以后对程序文件做的改动。
@@ -60,7 +60,7 @@
 
 ## English
 
-### 0.3.1 (unreleased)
+### 0.3.1 (2026-12-25)
 
 - **Fix (Windows)**: when run as the built-in Administrator account, `doctor` no longer warns that other local accounts may read a config file that is already restricted.
 - **Fix (automatic upgrade)**: on a very slow machine, a git command that timed out during an upgrade was killed outright. That could leave a `.git/*.lock` file that made every later upgrade fail, or record the upgrade as done before all files were replaced. Commands that write files, and the self-check after an upgrade, now get more time, and on macOS and Linux git gets a chance to remove its lock files before it is killed (on Windows it is still killed outright, so a lock file can remain and has to be deleted by hand). If the install had already moved to the new version but some files were not replaced, the next start replaces them before the self-check. Files that match neither version (you edited or deleted them, or they are half-written) are left alone: it stops, tells you once, names them in `./standin status`, and starts no agent and sends nothing until that is sorted out. If the self-check had failed and going back was interrupted, the next start goes on going back, and that round starts no agent and sends nothing. If a leftover `.git/index.lock` prevents going back while the program's files are not a complete old version, it stops and tells you; delete the file and it carries on. If it had not moved yet, it goes back to the previous version as before. Going back overwrites changes made to the program's files after the interruption.
