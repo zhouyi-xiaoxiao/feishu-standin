@@ -351,6 +351,107 @@ class Interrupted(UpdateCase):
         self.assertEqual((res["result"], res["why"], self.head()), ("skipped", "merge", old))
         self.assertIsNone(self.pending())
 
+    def cut_short(self, verb, damage):
+        """升级跑到某条 git 命令时进程被杀：先按 damage 把现场弄成写了一半的样子，再抛 KeyboardInterrupt。"""
+        real = update._git
+
+        def cut(root, *args, **kw):
+            if args[:1] == (verb,):
+                damage()
+                raise KeyboardInterrupt
+            return real(root, *args, **kw)
+        with mock.patch.object(update, "_git", cut), self.assertRaises(KeyboardInterrupt):
+            self.run_update()
+        self.assertTrue(self.pending())
+
+    def test_rollback_cut_short_goes_on_rolling_back(self):
+        """自检没过、正在退回时被杀，有文件删了还没写回或只写了一半：下次启动接着退回，不当成用户改的，不停在没过自检的版本上。"""
+        for n, damage in ((3, lambda: os.remove(os.path.join(self.app, "standin"))), (4, lambda: self.write("standin", ""))):
+            with self.subTest(n=n):
+                before, tag = self.head(), "v0.%d.0" % n
+                self.release(tag[1:], broken=True)
+                self.cut_short("reset", damage)
+                self.assertNotEqual(self.head(), before)
+                res = self.run_update()
+                self.assertEqual((res["result"], self.head()), ("rolled_back", before))
+                self.assertEqual(git(self.app, "status", "--porcelain"), "")
+                self.assertIn(tag, store.get_meta(self.db, "update_bad_tags").split())
+                self.assertIsNone(self.pending())
+                self.assertEqual(len(self.alerts()), n - 2)  # 每个坏版本只告警一次
+
+    def stuck(self):
+        return [r[0] for r in self.db.execute("SELECT text FROM notices WHERE key LIKE 'alert:update_stuck:%' ORDER BY id")]
+
+    def test_stuck_on_an_unchecked_version_holds_and_tells_once(self):
+        """停在没跑过自检的新版本上等人处理：结果带 hold（这一轮不派工人、不发送），紧急通知一次；收拾好了再说一声。"""
+        self.head_moved("0.3.0", files_too=True)
+        self.write("standin", "# 我改的\n", "a")
+        for _ in range(3):
+            self.assertIs(self.run_update()["hold"], True)
+        self.assertEqual(len(self.stuck()), 1)
+        self.assertIn("standin", self.stuck()[0])
+        self.assertEqual(self.db.execute("SELECT urgent FROM notices").fetchone()[0], 1)
+        git(self.app, "checkout", "-q", "HEAD", "--", "standin")
+        res = self.run_update()
+        self.assertEqual((res["result"], res.get("hold"), len(self.stuck())), ("updated", None, 2))
+
+    def test_unreadable_head_keeps_the_mark_and_holds(self):
+        """git 一时读不出当前提交：不能当成被人挪走了、把标记清掉。"""
+        self.head_moved("0.3.0", files_too=True)
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a == ("rev-parse", "HEAD") else real(root, *a, **kw)):
+            self.assertIs(self.run_update()["hold"], True)
+        self.assertTrue(self.pending())
+        self.assertEqual(self.run_update()["result"], "updated")
+
+    def test_new_files_left_by_an_interrupted_merge_do_not_block_later_upgrades(self):
+        """快进写到一半被杀（新文件写出来了、HEAD 还在旧版）：退回时清掉它们，下次照常升；后来别人写的同名文件不动。"""
+        before = self.head()
+        self.release("0.3.0", extra={"new.txt": "x\n", "empty.txt": "y\n", "mine.txt": "z\n"})
+        self.cut_short("merge", lambda: [self.write(*a) for a in (("new.txt", "x\n"), ("empty.txt", ""), ("mine.txt", "我的"))])
+        self.assertEqual(self.head(), before)
+        self.assertEqual((self.run_update()["why"], self.pending()), ("merge", None))
+        self.assertEqual(git(self.app, "status", "--porcelain"), "?? mine.txt")
+        res = self.run_update()
+        self.assertEqual((res["why"], res["note"]), ("clash", "mine.txt"))
+        os.remove(os.path.join(self.app, "mine.txt"))
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual(git(self.app, "status", "--porcelain"), "")
+
+    def test_leftovers_are_cleaned_in_a_crlf_checkout_and_retried_when_git_cannot_list_them(self):
+        git(self.app, "config", "core.autocrlf", "true")
+        self.release("0.3.0", extra={"new.txt": "x\n"})
+        self.cut_short("merge", lambda: self.write("new.txt", "x\n", newline="\r\n"))
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("diff",) else real(root, *a, **kw)):
+            self.run_update()
+        self.assertTrue(self.pending())  # 列不出来：留着标记，下次再清
+        self.run_update()
+        self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
+        self.assertEqual(self.run_update()["result"], "updated")
+
+    def test_rename_target_with_a_local_file_blocks_upgrade(self):
+        """新版本把文件改名到你本地已有文件的位置：也算同名，跳过，不覆盖也不清掉你的文件。"""
+        git(self.origin, "mv", "standin", "entry")
+        git(self.origin, "commit", "-q", "-m", "mv")
+        git(self.origin, "tag", "v0.3.0")
+        self.write("entry", "")
+        self.assertEqual(self.run_update()["why"], "clash")
+        self.assertTrue(os.path.exists(os.path.join(self.app, "entry")))
+
+    def test_failed_rollback_holds_only_on_the_new_version(self):
+        """退不回去时：还停在没过自检的新版本上就不派工人、不发送；已经是旧版本的照常运行。"""
+        real = update._git
+        self.release("0.3.0")
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] in (("reset",), ("merge",)) else real(root, *a, **kw)):
+            res = self.run_update()
+        self.assertEqual((res["result"], res["hold"]), ("rollback_failed", False))
+        self.run_update()
+        self.release("0.4.0", broken=True)
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("reset",) else real(root, *a, **kw)):
+            res = self.run_update()
+        self.assertEqual((res["result"], res["hold"]), ("rollback_failed", True))
+
     def test_failed_rollback_is_reported_not_hidden(self):
         before = self.head()
         self.release("0.3.0", broken=True)
@@ -538,6 +639,30 @@ class LoopReexec(TickCase):
         self.assertEqual((len(calls), auto.call_count), (1, 2))  # 升级那一轮之后不再开新一轮
         self.assertEqual(calls[0][0], sys.executable)
         self.assertIn("已自动升级", out.getvalue())
+
+
+class HoldOnUncheckedVersion(TickCase):
+    """程序目录停在没过自检（或没跑成自检）的版本上：不派工人、不发送，批准过的草稿也不发；口令和给机主的通知照常。"""
+    mode = "notify"
+
+    def test_no_agent_and_no_send_until_sorted_out(self):
+        first = self.aming_says("周五的会改到几点？")
+        self.tick()
+        self.world.owner_commands_bot("发 1")
+        store.record_mode(self.db, "live", self.clock.now(), "test")
+        calls = len(self.agent_calls())
+        with mock.patch.object(update, "auto", return_value={"result": "skipped", "why": "dirty", "hold": True}):
+            second = self.aming_says("在吗")
+            for _ in range(2):
+                _, out = self.tick()
+            self.assertIn("不派工人、不发送", out)
+            text = io.StringIO()
+            loop.run(self.cfg, self.clock, self.lk, out=text, rounds=1)
+        self.assertIn("不派工人、不发送", text.getvalue())
+        self.assertEqual((len(self.agent_calls()), self.user_sends()), (calls, []))
+        self.assertTrue(any("草稿 1" in c["stdin"] for c in self.bot_sends()[1:]))  # 「发 1」的回执照发给机主
+        self.tick()
+        self.assertEqual([len(self.world.replies_to(m)) for m in (first, second)], [1, 1])
 
 
 class RunPicksUpNewCode(TickCase):

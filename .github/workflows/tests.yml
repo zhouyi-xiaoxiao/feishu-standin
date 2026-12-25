@@ -16,7 +16,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 90  # 逐条串行跑；本机各单元用时相加 15 到 37 分钟，Windows 起进程更慢
     strategy:
       fail-fast: false
       matrix:

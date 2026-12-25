@@ -78,10 +78,14 @@ def _workers(db):
 
 def run(root, db, cfg, clock, check=False, python=None):
     """现在就查（check 为真只查不动）。返回 {"result": updated | available | rolled_back | rollback_failed | skipped | none,
-    "why", "from", "to", "note"}。上次升级做到一半（update_pending 还在）就先收拾那次。"""
+    "why", "from", "to", "note"}。上次升级做到一半（update_pending 还在）就先收拾那次。
+    hold 为真：程序目录停在没过自检（或还没跑成自检）的版本上，调用方这一轮不派工人、不发送。"""
     now, cur, python = clock.now(), version_of(root), python or sys.executable
     if not check and store.get_meta(db, "update_pending"):
-        return _recover(root, db, cfg, now, python, cur)
+        res = _recover(root, db, cfg, now, python, cur)
+        if not store.get_meta(db, "update_pending"):  # 停下来时通知过的，收拾好了说一声；没通知过就什么都不发
+            notify.alert(db, now, "update_stuck", False, "上次没做完的自动升级收拾好了，恢复照常运行")
+        return res
     res = {"result": "skipped", "why": _blocked(root, db, cfg), "from": cur, "to": None}
     if res["why"] != "busy" and not check:  # 在途发送一结束就该再试；其余原因按间隔再看。只查（--check）不算，免得推迟自动升级
         store.set_meta(db, "update_checked_at", now)
@@ -100,36 +104,51 @@ def run(root, db, cfg, clock, check=False, python=None):
     if not tag or check:
         return _note(db, now, res)
     rc, old = _git(root, "rev-parse", "--verify", "HEAD")
-    rc2, added = _git(root, "diff", "-z", "--name-only", "--diff-filter=A", "HEAD", sha)
+    rc2, added = _git(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", sha)
     clash = [f for f in added.split("\0") if f and os.path.lexists(os.path.join(root, f))]
     if rc or rc2 or not old or clash:  # 被 .gitignore 忽略的本地文件（例如配置）git 会直接覆盖，先拦下
         return _note(db, now, dict(res, result="skipped", why="clash" if clash else "head", note="、".join(clash[:5])))
     store.set_meta(db, "update_pending", json.dumps([old, tag, sha]))  # 中途被杀，下次启动认得出这次没做完
     if _git(root, "merge", "--ff-only", "--quiet", sha, timeout=WRITE_S)[0]:
-        return _rollback(root, db, cfg, now, dict(res, result="skipped", why="merge"), old, tag, False)
-    return _verify(root, db, cfg, now, python, res, old, tag)
+        return _rollback(root, db, cfg, now, dict(res, result="skipped", why="merge"), old, tag, sha, False)
+    return _verify(root, db, cfg, now, python, res, old, tag, sha)
 
-def _verify(root, db, cfg, now, python, res, old, tag):
+def _verify(root, db, cfg, now, python, res, old, tag, sha):
     """用新代码跑自检：过了记升级、不发通知；不过就回滚并记坏标签。"""
     if not _selfcheck(root, cfg, python):
-        return _rollback(root, db, cfg, now, dict(res, result="rolled_back"), old, tag, True)
+        return _rollback(root, db, cfg, now, dict(res, result="rolled_back"), old, tag, sha, True)
     db.execute("DELETE FROM meta WHERE k = 'update_pending'")
     store.log_event(cfg.state_dir, now, "update", old=res["from"], new=tag[1:])
     return _note(db, now, dict(res, result="updated", to=tag[1:]))
 
-def _rollback(root, db, cfg, now, res, old, tag, bad):
+def _rollback(root, db, cfg, now, res, old, tag, sha, bad):
     """回到 old（只在 HEAD 是 old 或新标签时调；被跟踪的文件升级前是干净的，所以 reset --hard 安全）。核对返回码和结果。"""
-    ok = not _git(root, "reset", "--quiet", "--hard", old, timeout=WRITE_S)[0] and _git(root, "rev-parse", "HEAD")[1] == old
-    if bad:  # 坏标签不再试
+    if bad:  # 坏标签不再试。先记再退：退到一半被杀，下次启动凭它接着退
         store.set_meta(db, "update_bad_tags", " ".join(sorted({tag, *(store.get_meta(db, "update_bad_tags") or "").split()})))
-    db.execute("DELETE FROM meta WHERE k = 'update_pending' AND ?", (ok,))  # 退不回去就留着标记：下次启动再试
-    res = res if ok else dict(res, result="rollback_failed")
+    rc, head = _git(root, "reset", "--quiet", "--hard", old, timeout=WRITE_S)[0], _git(root, "rev-parse", "HEAD")[1]
+    ok = not rc and head == old
+    db.execute("DELETE FROM meta WHERE k = 'update_pending' AND ?", (ok and _sweep(root, old, sha),))  # 没退干净就留着标记：下次启动再试
+    res = res if ok else dict(res, result="rollback_failed", hold=head != old)
     if bad or not ok:
         notify.enqueue(db, now, "alert", "update_bad:%s:%s" % (tag, ok), "自动升级到 %s %s" % (tag[1:], "后自检没过，已退回 %s，这个版本"
                        "不再试。详情见 ./standin status" % res["from"] if ok else "失败，而且没能退回原来的版本。修法：手动运行 git -C %s "
-                       "reset --hard %s，或在配置里设 [update] auto = off" % (shlex.quote(root), old)), urgent=True)
+                       "reset --hard %s（说 index.lock 已存在的，确认没有别的 git 在跑，删掉它再试）%s" % (
+                           shlex.quote(root), old, "。退回之前不派工人、不发送" if head != old else "")), urgent=True)
     store.log_event(cfg.state_dir, now, "update_rollback", old=res["from"], new=tag[1:], ok=ok)
     return _note(db, now, res)
+
+def _sweep(root, old, sha):
+    """退回旧版以后，清掉这次升级写出来的新文件（旧版没有，内容和新版一样或还是空的）：reset 不管它们，留着会挡住以后每一次升级。
+    升级前核对过这些位置没有文件；内容对不上的不动（后来别人写的，或只写了一半的）。
+    git 没跑成（超时等）返回 False，下次再清；128 是 git 说做不了（例如那个提交已经不在本机），再试也没用，不算。"""
+    rc, added = _git(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", old, sha)
+    for f in added.split("\0") if not rc else ():
+        path = os.path.join(root, f)
+        if f and os.path.isfile(path) and not os.path.islink(path) and (
+                not os.path.getsize(path) or _git(root, "hash-object", "--", f) == (0, _git(root, "rev-parse", sha + ":" + f)[1])):
+            with contextlib.suppress(OSError):
+                os.remove(path)
+    return rc in (0, 128)
 
 def _edited(root, old, new):
     """工作区里内容既不是旧版也不是新版的文件（用户改的、删的、git add 的，或写到一半的）；还停在旧版的、新版才有而还没写出来的不算。读不出返回 None。"""
@@ -141,21 +160,26 @@ def _edited(root, old, new):
                   and _git(root, "hash-object", "--", f) != (0, _git(root, "rev-parse", new + ":" + f)[1]))  # 索引还停在旧版时，写好了的新文件也会被 diff 列出来
 
 def _recover(root, db, cfg, now, python, cur):
-    """上次升级在快进和自检之间断了：HEAD 已是新标签就把工作区对齐到它、补跑自检；还在原来的提交就把工作区退回原样；被人挪走了就只清标记。"""
+    """上次升级没做完就断了。HEAD 已是新标签：自检没过、正在退的接着退，否则把工作区对齐到它、补跑自检；还在原来的提交就把工作区退回原样；
+    被人挪走了就只清标记。用户改过文件或 git 读不出来：停下来，不派工人、不发送，通知一次。"""
     old, tag, sha = json.loads(store.get_meta(db, "update_pending"))
-    head, res = _git(root, "rev-parse", "HEAD")[1], {"result": "skipped", "why": "merge", "from": cur, "to": tag[1:]}
-    if head == sha:  # HEAD 到了不等于文件都写完了：不对齐就会拿旧文件过自检，还记成已升级
-        mine = _edited(root, old, sha)
+    (rc, head), res = _git(root, "rev-parse", "HEAD"), {"result": "skipped", "why": "merge", "from": cur, "to": tag[1:]}
+    if head == sha and tag in (store.get_meta(db, "update_bad_tags") or "").split():  # 这时和两版都不一样的文件是退到一半的，不是用户改的
+        return _rollback(root, db, cfg, now, dict(res, result="rolled_back"), old, tag, sha, True)
+    if rc or head == sha:  # HEAD 到了不等于文件都写完了：不对齐就会拿旧文件过自检，还记成已升级
+        mine = None if rc else _edited(root, old, sha)
         if mine is None or mine:  # 中断以后用户自己改过文件：不覆盖，留着标记，等用户处理完再接着做
-            return _note(db, now, dict(res, why="dirty", note="上次升级没做完；这些文件和新旧两版都不一样，没有动它们：%s%s。要留的先另存，再 git checkout "
+            notify.alert(db, now, "update_stuck", True, "自动升级到 %s 没做完，新版本还没通过自检，先不派工人、不发送。%s。处理办法见 ./standin status" % (
+                tag[1:], "这些文件你改过，或者只写了一半：" + "、".join(mine[:5]) if mine else "git 读不出程序目录的状态，下一轮再试"))
+            return _note(db, now, dict(res, why="dirty", hold=True, note="上次升级没做完，处理好之前不派工人、不发送；这些文件和新旧两版都不一样（你改过，或只写了一半），没有动它们：%s%s。要留的先另存，再 git checkout "
                                        "HEAD -- 文件名（报找不到的，新版里没有它，直接移走），下次启动接着升" % (
                                            "、".join(mine[:5]), "，共 %d 个" % len(mine) if len(mine) > 5 else "")
-                                       if mine else "上次升级没做完，git 读不出改动"))
+                                       if mine else "上次升级没做完，git 读不出程序目录的状态，读得出之前不派工人、不发送"))
         if _git(root, "reset", "--quiet", "--hard", sha, timeout=WRITE_S)[0]:
-            return _rollback(root, db, cfg, now, res, old, tag, False)
-        return _verify(root, db, cfg, now, python, res, old, tag)
+            return _rollback(root, db, cfg, now, res, old, tag, sha, False)
+        return _verify(root, db, cfg, now, python, res, old, tag, sha)
     if head == old:
-        return _rollback(root, db, cfg, now, res, old, tag, False)
+        return _rollback(root, db, cfg, now, res, old, tag, sha, False)
     db.execute("DELETE FROM meta WHERE k = 'update_pending'")
     return _note(db, now, res)
 
@@ -174,7 +198,7 @@ def _note(db, now, res):  # 把这次的结果记进库，./standin status 显�
     return res
 
 def auto(db, cfg, clock, say=lambda s: None, root=None):
-    """每轮 tick 开头调：auto = on 且间隔到了才查。升级了返回 result = updated，调用方结束这一轮。"""
+    """每轮 tick 开头调：auto = on 且间隔到了才查。升级了返回 result = updated，调用方结束这一轮；hold 见 run。"""
     pending = store.get_meta(db, "update_pending")  # 上次没做完的不管开关和间隔，先收拾
     if not pending and (not cfg.update.auto or os.environ.get("STANDIN_AUTO_UPDATE") == "off"):
         return {"result": "skipped", "why": "auto_off"}
