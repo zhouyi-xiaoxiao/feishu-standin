@@ -453,6 +453,44 @@ class Interrupted(UpdateCase):
             res = self.run_update()
         self.assertEqual((res["result"], res["hold"]), ("rollback_failed", True))
 
+    def test_leftover_index_lock_holds_until_it_is_removed(self):
+        """git 被直接杀掉会留下 index.lock，补齐和退回都做不成：文件不是完整的旧版就停住、通知一次；删掉锁，下次启动接着退，那一轮只换代码。"""
+        lock = os.path.join(self.app, ".git", "index.lock")
+        for n, verb, want in ((3, "merge", "skipped"), (4, "reset", "rolled_back")):  # 快进写到一半（HEAD 还在旧版）；自检没过、退到一半
+            with self.subTest(verb=verb):
+                self.advance(60)
+                before, told = self.head(), len(self.stuck())
+                self.release("0.%d.0" % n, broken=True)
+                self.cut_short(verb, lambda: (self.write("standin", ""), open(lock, "w").close()))
+                for _ in range(2):
+                    res = self.run_update()
+                    self.assertEqual((res["result"], res["hold"], res.get("restart")), ("rollback_failed", True, None))
+                self.assertEqual(len(self.stuck()), told + 1)
+                self.assertIn("index.lock", self.stuck()[-1])
+                os.remove(lock)
+                res = self.run_update()
+                self.assertEqual((res["result"], res.get("hold"), res["restart"]), (want, None, True))
+                self.assertEqual((self.head(), git(self.app, "status", "--porcelain"), self.pending()), (before, "", None))
+                store.set_meta(self.db, "update_bad_tags", "v0.%d.0" % n)
+
+    def test_killed_between_rollback_and_cleanup_still_reports_the_bad_release(self):
+        """自检没过、已经退回旧版、还没清理就被杀：照样记成退回并通知；文件已经是完整的旧版，这一轮不用重启。"""
+        self.release("0.3.0", broken=True)
+        with mock.patch.object(update, "_sweep", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_update()
+        res = self.run_update()
+        self.assertEqual((res["result"], res.get("restart"), len(self.alerts()), self.pending()), ("rolled_back", None, 1, None))
+
+    def test_cleanup_is_retried_when_git_cannot_hash_a_file(self):
+        self.release("0.3.0", extra={"new.txt": "x\n"})
+        self.cut_short("merge", lambda: self.write("new.txt", "x\n"))
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("hash-object",) else real(root, *a, **kw)):
+            self.run_update()
+        self.assertTrue(self.pending())
+        self.run_update()
+        self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
+
     def test_failed_rollback_is_reported_not_hidden(self):
         before = self.head()
         self.release("0.3.0", broken=True)
@@ -461,7 +499,7 @@ class Interrupted(UpdateCase):
             res = self.run_update()
         self.assertEqual(res["result"], "rollback_failed")
         self.assertNotEqual(self.head(), before)
-        text = self.db.execute("SELECT text FROM notices WHERE key LIKE 'update_bad:%'").fetchone()[0]
+        text = self.stuck()[0]
         self.assertIn("没能退回", text)
         self.assertIn("reset --hard %s" % before, text)
         self.assertNotIn("已退回", update.describe(res))
@@ -664,6 +702,18 @@ class HoldOnUncheckedVersion(TickCase):
         self.assertTrue(any("草稿 1" in c["stdin"] for c in self.bot_sends()[1:]))  # 「发 1」的回执照发给机主
         self.tick()
         self.assertEqual([len(self.world.replies_to(m)) for m in (first, second)], [1, 1])
+
+
+class RestartAfterRollback(TickCase):
+    def test_round_that_went_back_sends_nothing_and_run_restarts(self):
+        """退回成功的那一轮，进程里载入的还是没过自检的代码：到此为止，换成旧版代码再跑。"""
+        self.aming_says("周五的会改到几点？")
+        with mock.patch.object(update, "auto", return_value={"result": "rolled_back", "restart": True}):
+            self.tick()
+            calls, out = [], io.StringIO()
+            loop.run(self.cfg, self.clock, self.lk, out=out, rounds=5, reexec=calls.append)
+        self.assertEqual((self.world.send_calls(), self.agent_calls(), len(calls)), ([], [], 1))
+        self.assertIn("已退回原来的版本", out.getvalue())
 
 
 class RunPicksUpNewCode(TickCase):

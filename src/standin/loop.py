@@ -30,7 +30,7 @@ def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel
             stats["busy"] = True
         return 0
 
-HELD = "上次自动升级没做完，停在没过自检的版本上"
+HELD = "上次自动升级没做完，程序文件不是一个自检过的版本"
 
 def _default_reexec(argv):
     if os.name == "nt":
@@ -76,7 +76,7 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec
     if cancel.is_set():
         out.write("收到退出信号，已退出\n")
     elif stats.get("updated") or moved:  # 升级过了：换成新代码重新执行自己，参数照旧
-        out.write("已自动升级，用新版本重新启动\n")
+        out.write("已退回原来的版本，重新启动\n" if stats.get("updated") == "back" else "已自动升级，用新版本重新启动\n")
         out.flush()
         reexec([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
     return 0
@@ -131,8 +131,8 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
     t0, stats, cancel = clock.now(), {} if stats is None else stats, cancel or threading.Event()
     try:
         up = update.auto(db, cfg, clock, say)
-        if up.get("result") == "updated":  # 只在一轮的最开头；这一轮到此为止，下一轮用新代码
-            stats["updated"] = True
+        if up.get("result") == "updated" or up.get("restart"):  # 只在一轮的最开头；这一轮到此为止，下一轮用换好的代码
+            stats["updated"] = "back" if up.get("restart") else True
             store.set_meta(db, "last_tick", clock.now())
             return 0
         _login_warn(db, cfg, lark, clock)

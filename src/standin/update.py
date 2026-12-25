@@ -79,7 +79,8 @@ def _workers(db):
 def run(root, db, cfg, clock, check=False, python=None):
     """现在就查（check 为真只查不动）。返回 {"result": updated | available | rolled_back | rollback_failed | skipped | none,
     "why", "from", "to", "note"}。上次升级做到一半（update_pending 还在）就先收拾那次。
-    hold 为真：程序目录停在没过自检（或还没跑成自检）的版本上，调用方这一轮不派工人、不发送。"""
+    hold 为真：程序目录停在没过自检（或还没跑成自检）的版本上，或者新旧文件混着，调用方这一轮不派工人、不发送。
+    restart 为真：刚从那种状态退回旧版，但这个进程载入的还是退回之前的代码，调用方结束这一轮，下一轮用旧版代码。"""
     now, cur, python = clock.now(), version_of(root), python or sys.executable
     if not check and store.get_meta(db, "update_pending"):
         res = _recover(root, db, cfg, now, python, cur)
@@ -128,12 +129,17 @@ def _rollback(root, db, cfg, now, res, old, tag, sha, bad):
     rc, head = _git(root, "reset", "--quiet", "--hard", old, timeout=WRITE_S)[0], _git(root, "rev-parse", "HEAD")[1]
     ok = not rc and head == old
     db.execute("DELETE FROM meta WHERE k = 'update_pending' AND ?", (ok and _sweep(root, old, sha),))  # 没退干净就留着标记：下次启动再试
-    res = res if ok else dict(res, result="rollback_failed", hold=head != old)
-    if bad or not ok:
-        notify.enqueue(db, now, "alert", "update_bad:%s:%s" % (tag, ok), "自动升级到 %s %s" % (tag[1:], "后自检没过，已退回 %s，这个版本"
-                       "不再试。详情见 ./standin status" % res["from"] if ok else "失败，而且没能退回原来的版本。修法：手动运行 git -C %s "
-                       "reset --hard %s（说 index.lock 已存在的，确认没有别的 git 在跑，删掉它再试）%s" % (
-                           shlex.quote(root), old, "。退回之前不派工人、不发送" if head != old else "")), urgent=True)
+    if not ok:  # 文件和旧版一样的（例如只是留着锁）照常运行；停住时按状态通知，免得被同一标签以前的通知挡掉
+        res = dict(res, result="rollback_failed", hold=head != old or _git(root, "diff", "--quiet", old)[0] != 0)
+        text = "自动升级到 %s 失败，而且没能退回原来的版本。修法：确认没有别的 git 在跑，删掉 .git/index.lock（有的话），再运行 git -C %s reset --hard %s%s" % (
+            tag[1:], shlex.quote(root), old, "。退回之前不派工人、不发送" if res["hold"] else "")
+        if res["hold"]:
+            notify.alert(db, now, "update_stuck", True, text)
+        else:
+            notify.enqueue(db, now, "alert", "update_bad:%s:False" % tag, text, urgent=True)
+    elif bad:
+        notify.enqueue(db, now, "alert", "update_bad:%s:True" % tag, "自动升级到 %s 后自检没过，已退回 %s，这个版本不再试。详情见 ./standin status" % (
+            tag[1:], res["from"]), urgent=True)
     store.log_event(cfg.state_dir, now, "update_rollback", old=res["from"], new=tag[1:], ok=ok)
     return _note(db, now, res)
 
@@ -142,13 +148,17 @@ def _sweep(root, old, sha):
     升级前核对过这些位置没有文件；内容对不上的不动（后来别人写的，或只写了一半的）。
     git 没跑成（超时等）返回 False，下次再清；128 是 git 说做不了（例如那个提交已经不在本机），再试也没用，不算。"""
     rc, added = _git(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", old, sha)
+    done = rc in (0, 128)
     for f in added.split("\0") if not rc else ():
         path = os.path.join(root, f)
-        if f and os.path.isfile(path) and not os.path.islink(path) and (
-                not os.path.getsize(path) or _git(root, "hash-object", "--", f) == (0, _git(root, "rev-parse", sha + ":" + f)[1])):
-            with contextlib.suppress(OSError):
-                os.remove(path)
-    return rc in (0, 128)
+        if f and os.path.isfile(path) and not os.path.islink(path):
+            (rc1, mine), (rc2, new) = _git(root, "hash-object", "--", f), _git(root, "rev-parse", sha + ":" + f)
+            if not os.path.getsize(path) or not rc1 and not rc2 and mine == new:
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            elif 1 in (rc1, rc2):
+                done = False
+    return done
 
 def _edited(root, old, new):
     """工作区里内容既不是旧版也不是新版的文件（用户改的、删的、git add 的，或写到一半的）；还停在旧版的、新版才有而还没写出来的不算。读不出返回 None。"""
@@ -165,8 +175,13 @@ def _recover(root, db, cfg, now, python, cur):
     old, tag, sha = json.loads(store.get_meta(db, "update_pending"))
     was = re.search(r'__version__ = "([^"]+)"', _git(root, "show", old + ":src/standin/__init__.py")[1])  # 磁盘上可能已经是新版的版本号
     (rc, head), res = _git(root, "rev-parse", "HEAD"), {"result": "skipped", "why": "merge", "from": was.group(1) if was else cur, "to": tag[1:]}
-    if head == sha and tag in (store.get_meta(db, "update_bad_tags") or "").split():  # 这时和两版都不一样的文件是退到一半的，不是用户改的
-        return _rollback(root, db, cfg, now, dict(res, result="rolled_back"), old, tag, sha, True)
+    mixed = head != old or _git(root, "diff", "--quiet", old)[0] != 0  # 启动时载入的可能不是完整的旧版代码
+
+    def back(res, bad):
+        out = _rollback(root, db, cfg, now, res, old, tag, sha, bad)
+        return dict(out, restart=True) if mixed and not out.get("hold") else out
+    if head in (sha, old) and tag in (store.get_meta(db, "update_bad_tags") or "").split():  # 这时和两版都不一样的文件是退到一半的，不是用户改的
+        return back(dict(res, result="rolled_back"), True)
     if rc or head == sha:  # HEAD 到了不等于文件都写完了：不对齐就会拿旧文件过自检，还记成已升级
         mine = None if rc else _edited(root, old, sha)
         if mine is None or mine:  # 中断以后用户自己改过文件：不覆盖，留着标记，等用户处理完再接着做
@@ -177,10 +192,11 @@ def _recover(root, db, cfg, now, python, cur):
                                            "、".join(mine[:5]), "，共 %d 个" % len(mine) if len(mine) > 5 else "")
                                        if mine else "上次升级没做完，git 读不出程序目录的状态，读得出之前不派工人、不发送"))
         if _git(root, "reset", "--quiet", "--hard", sha, timeout=WRITE_S)[0]:
-            return _rollback(root, db, cfg, now, res, old, tag, sha, False)
-        return _verify(root, db, cfg, now, python, res, old, tag, sha)
+            return back(res, False)
+        out = _verify(root, db, cfg, now, python, res, old, tag, sha)
+        return dict(out, restart=True) if out["result"] == "rolled_back" else out
     if head == old:
-        return _rollback(root, db, cfg, now, res, old, tag, sha, False)
+        return back(res, False)
     db.execute("DELETE FROM meta WHERE k = 'update_pending'")
     return _note(db, now, res)
 
@@ -214,5 +230,5 @@ def describe(res):
     return {"updated": "已自动升级到 %s（原来是 %s）" % (res.get("to"), res.get("from")),
             "available": "有新版本 %s（现在是 %s）" % (res.get("to"), res.get("from")),
             "rolled_back": "升级到 %s 后自检没过，已退回 %s" % (res.get("to"), res.get("from")),
-            "rollback_failed": "升级到 %s 失败，没能退回 %s：手动 git reset --hard 或设 auto = off" % (res.get("to"), res.get("from")),
+            "rollback_failed": "升级到 %s 失败，没能退回 %s：确认没有别的 git 在跑，删掉 .git/index.lock（有的话），下一轮会再退" % (res.get("to"), res.get("from")),
             "none": "已是最新（%s）" % res.get("from")}.get(r, "跳过：%s" % why) + ("（%s）" % res["note"] if res.get("note") else "")
