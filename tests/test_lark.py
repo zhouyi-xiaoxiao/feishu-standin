@@ -289,12 +289,13 @@ class SubprocessPathTest(StandinTestCase):
 
     def test_script_runs_and_hang_is_unknown(self):
         src = self.world.post(self.aming, "ou_fake_aming", "hi")
-        # 正常调用给足时间：机器忙时解释器冷启动就可能超过 1 秒；只有挂住那次用 1 秒超时
-        self.assertTrue(self.lark(self.write_config(standin__lark_timeout_s=60)).reply(src, "好的，收到", "k1").ok)
-        self.world.set_fault("send_timeout_but_persisted", 1)
-        r = self.lark(self.write_config(standin__lark_timeout_s=1)).reply(src, "第二条", "k2")
-        self.assertEqual(r.kind, L.UNKNOWN)
-        self.assertEqual(r.reason, "timeout")
+        self.assertTrue(self.lark(self.write_config()).reply(src, "好的，收到", "k1").ok)
+        for limit in (3, 60):  # 机器太慢、3 秒还没写进世界时，多给时间再来一次
+            self.world.set_fault("send_timeout_but_persisted", 1)
+            r = self.lark(self.write_config(standin__lark_timeout_s=limit)).reply(src, "第二条", "k2")
+            self.assertEqual((r.kind, r.reason), (L.UNKNOWN, "timeout"))
+            if len(self.world.replies_to(src)) == 2:
+                break
         self.assertEqual(len(self.world.replies_to(src)), 2)  # 挂住之前已经写进世界
         self.assertEqual(os.path.basename(self.world.calls()[0]["argv"][0]), "--profile")
 

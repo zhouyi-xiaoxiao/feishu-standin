@@ -72,6 +72,30 @@ def _win_user_sid():
             return sid if sid.startswith("S-1-") else ""
     return ""
 
+@functools.lru_cache(maxsize=1)
+def _win_la_sid():
+    """本机内置管理员的 SID：让系统解析一段只写了 O:LA 的 SDDL，不靠用户名、机器名或环境变量猜。读不出是空串。"""
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        import ctypes
+        adv, k32, ptr = ctypes.WinDLL("advapi32"), ctypes.WinDLL("kernel32"), ctypes.c_void_p
+        ref = ctypes.POINTER(ptr)
+        adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ref, ptr]
+        adv.GetSecurityDescriptorOwner.argtypes = [ptr, ref, ctypes.POINTER(ctypes.c_int)]
+        adv.ConvertSidToStringSidW.argtypes = [ptr, ref]
+        k32.LocalFree.argtypes, k32.LocalFree.restype = [ptr], ptr
+        sd, sid, text, defaulted = ptr(), ptr(), ptr(), ctypes.c_int()
+        if adv.ConvertStringSecurityDescriptorToSecurityDescriptorW("O:LA", 1, ctypes.byref(sd), None):
+            try:  # sid 指向 sd 里面，不单独释放
+                if adv.GetSecurityDescriptorOwner(sd, ctypes.byref(sid), ctypes.byref(defaulted)) and sid.value \
+                        and adv.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                    try:
+                        return ctypes.wstring_at(text.value)
+                    finally:
+                        k32.LocalFree(text)
+            finally:
+                k32.LocalFree(sd)
+    return ""
+
 def win_restrict_acl(path, is_dir=False, force=False):
     """Windows 上重置并收紧目录或文件 ACL：清除原有显式 ACE，只保留当前用户 SID、SYSTEM、Administrators。"""
     if os.name != "nt" or not path:
@@ -91,6 +115,13 @@ def win_restrict_acl(path, is_dir=False, force=False):
         if r.returncode == 0:
             _ACL_CACHE.add(key)
 
+def sddl_private(sddl, sid, la_sid=""):
+    """SDDL 里全部允许 ACE 的主体都在 {SYSTEM, Administrators, 所有者, 当前用户} 里才算收紧；一条都没认出来不算。
+    当前用户就是本机内置管理员（la_sid）时，Windows 导出的是缩写 LA 而不是 SID；别的用户（包括域管理员）名下出现 LA 不认。"""
+    ok = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", sid} | ({"LA"} if la_sid and sid == la_sid else set())
+    found = set(_SDDL_ALLOW_RE.findall(sddl))
+    return bool(found) and found <= ok
+
 def win_acl_private(path):
     """导出 Windows SDDL（icacls /save），核对全部允许 ACE 的主体均在 {SY, BA, 当前用户 SID} 白名单内。"""
     if os.name != "nt":
@@ -104,9 +135,7 @@ def win_acl_private(path):
         r = subprocess.run(["icacls", path, "/save", tmp, "/q"], capture_output=True, timeout=10,
                            stdin=subprocess.DEVNULL)
         with open(tmp, encoding="utf-16-le", errors="replace") as f:
-            sddl = f.read()
-        found = set(_SDDL_ALLOW_RE.findall(sddl))
-        return r.returncode == 0 and bool(found) and found <= {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", sid}
+            return r.returncode == 0 and sddl_private(f.read(), sid, _win_la_sid())
     except (OSError, subprocess.SubprocessError):
         return False
     finally:

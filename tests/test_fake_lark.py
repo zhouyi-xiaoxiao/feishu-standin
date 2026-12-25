@@ -345,7 +345,7 @@ class PathParityTest(StandinTestCase):
                 else:
                     cmd = [sys.executable, FAKE_LARK] if os.name == "nt" else [FAKE_LARK]
                     p = subprocess.run(cmd + argv, input=stdin or "", capture_output=True, text=True,
-                                       encoding="utf-8", errors="replace", env=env, timeout=30)
+                                       encoding="utf-8", errors="replace", env=env, timeout=180)
                     outs.append((p.returncode, p.stdout, p.stderr))
             world = w.load()
             results[mode] = (outs, world, w.calls())

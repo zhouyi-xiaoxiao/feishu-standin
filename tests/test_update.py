@@ -6,11 +6,10 @@ import json
 import os
 import subprocess
 import sys
-import time
 import unittest
 from unittest import mock
 
-from base import StandinTestCase
+from base import StandinTestCase, gone, read_pids
 from standin import loop, store, update
 from tickkit import TickCase
 
@@ -45,21 +44,23 @@ class UpdateCase(StandinTestCase):
         git(self.origin, "init", "-q")
         self.release("0.2.0")
         git(self.tmp, "clone", "-q", self.origin, self.app)
+        # 被测代码的 git 会读机器上的配置（Windows 版 git 默认 autocrlf = true），造数用的不读；仓库里写死，两边口径一致
+        git(self.app, "config", "core.autocrlf", "false")
         self.cfg = self.write_config()
         self.db = self.open_db(self.cfg)
         self.addCleanup(self.db.close)
 
     def release(self, ver, tag=None, broken=False, extra=None):
-        with open(os.path.join(self.origin, "src", "standin", "__init__.py"), "w") as f:
+        with open(os.path.join(self.origin, "src", "standin", "__init__.py"), "w", encoding="utf-8", newline="\n") as f:
             f.write('__version__ = "%s"\n' % ver)
-        with open(os.path.join(self.origin, "standin"), "w") as f:
+        with open(os.path.join(self.origin, "standin"), "w", encoding="utf-8", newline="\n") as f:
             f.write(FAKE_ENTRY)
         if broken:
             open(os.path.join(self.origin, "BROKEN"), "w").close()
         elif os.path.exists(os.path.join(self.origin, "BROKEN")):
             git(self.origin, "rm", "-q", "BROKEN")
         for name, text in (extra or {}).items():
-            with open(os.path.join(self.origin, name), "w") as f:
+            with open(os.path.join(self.origin, name), "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
         git(self.origin, "add", "-A")
         git(self.origin, "commit", "-q", "-m", ver)
@@ -122,7 +123,7 @@ class Upgrade(UpdateCase):
     def test_repo_hooks_never_run(self):
         hook = os.path.join(self.app, ".git", "hooks", "post-merge")
         mark = os.path.join(self.tmp, "hook-ran")
-        with open(hook, "w") as f:
+        with open(hook, "w", encoding="utf-8", newline="\n") as f:
             f.write("#!/bin/sh\ntouch %s\n" % mark)
         os.chmod(hook, 0o755)
         self.release("0.3.0")
@@ -131,11 +132,38 @@ class Upgrade(UpdateCase):
 
     def test_untracked_files_survive_upgrade_and_rollback(self):
         keep = os.path.join(self.app, "standin.ini.local")
-        with open(keep, "w") as f:
+        with open(keep, "w", encoding="utf-8", newline="\n") as f:
             f.write("x")
         self.release("0.3.0", broken=True)
         self.assertEqual(self.run_update()["result"], "rolled_back")
         self.assertTrue(os.path.exists(keep))
+
+
+class CrlfCheckout(UpdateCase):
+    """Windows 版 git 默认 core.autocrlf = true：工作区是 CRLF、仓库里是 LF，不能当成有本地改动，升级和回滚都照常。"""
+
+    def setUp(self):
+        super().setUp()
+        self.app = os.path.join(self.tmp, "app-crlf")
+        git(self.tmp, "clone", "-q", "-c", "core.autocrlf=true", self.origin, self.app)
+
+    def worktree_bytes(self):
+        with open(os.path.join(self.app, "src", "standin", "__init__.py"), "rb") as f:
+            return f.read()
+
+    def test_upgrades(self):
+        self.assertIn(b"\r\n", self.worktree_bytes())
+        self.release("0.3.0")
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual(self.worktree_bytes(), b'__version__ = "0.3.0"\r\n')
+        self.release("0.3.1")  # 升过一次之后还能接着升
+        self.assertEqual(self.run_update()["result"], "updated")
+
+    def test_rolls_back(self):
+        before = self.head()
+        self.release("0.3.0", broken=True)
+        self.assertEqual(self.run_update()["result"], "rolled_back")
+        self.assertEqual((self.head(), self.worktree_bytes()), (before, b'__version__ = "0.2.0"\r\n'))
 
 
 class OriginOnly(UpdateCase):
@@ -196,6 +224,20 @@ class Interrupted(UpdateCase):
         self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
         self.assertIsNone(self.pending())
 
+    def head_moved(self, ver, extra=None, files_too=False):
+        """造出「HEAD 已到新标签、还没自检」的现场，返回 (原来的提交, 新标签的提交)。files_too：文件和索引也换成了新版；否则都还停在旧版。"""
+        old = self.head()
+        self.release(ver, extra=extra)
+        sha = git(self.origin, "rev-parse", "HEAD")
+        git(self.app, "fetch", "-q", "origin", sha)
+        git(self.app, *(("merge", "-q", "--ff-only", sha) if files_too else ("update-ref", "HEAD", sha)))
+        store.set_meta(self.db, "update_pending", json.dumps([old, "v" + ver, sha]))
+        return old, sha
+
+    def write(self, name, text, mode="w", newline="\n"):
+        with open(os.path.join(self.app, name), mode, encoding="utf-8", newline=newline) as f:
+            f.write(text)
+
     def killed_after_merge(self, broken=False):
         old = self.head()
         self.release("0.3.0", broken=broken)
@@ -214,7 +256,7 @@ class Interrupted(UpdateCase):
 
     def test_killed_after_merge_with_bad_release_rolls_back(self):
         old, res = self.killed_after_merge(broken=True)
-        self.assertEqual((res["result"], self.head()), ("rolled_back", old))
+        self.assertEqual((res["result"], self.head(), res["restart"]), ("rolled_back", old, True))  # 这个进程载入的是没过自检的代码
         self.assertIn("v0.3.0", store.get_meta(self.db, "update_bad_tags"))
         self.assertIsNone(self.pending())
 
@@ -222,12 +264,232 @@ class Interrupted(UpdateCase):
         old = self.head()
         self.release("0.3.0")
         store.set_meta(self.db, "update_pending", json.dumps([old, "v0.3.0", git(self.origin, "rev-parse", "v0.3.0")]))
-        with open(os.path.join(self.app, "standin"), "a") as f:
+        with open(os.path.join(self.app, "standin"), "a", encoding="utf-8", newline="\n") as f:
             f.write("# 写了一半\n")
         res = update.run(self.app, self.db, self.cfg, self.clock, python=sys.executable)
         self.assertEqual((res["why"], self.head()), ("merge", old))
         self.assertEqual(git(self.app, "status", "--porcelain", "--untracked-files=no"), "")
         self.assertIsNone(self.pending())
+
+    def test_head_moved_but_files_not_written_is_completed_before_selfcheck(self):
+        """HEAD 已到新标签、工作区还是旧文件（快进后退回时被停）：先补齐文件再自检，不能拿旧文件过自检、记成已升级。"""
+        self.head_moved("0.3.0", {"new.txt": "x"})
+        self.assertEqual(update.version_of(self.app), "0.2.0")
+        res = self.run_update()
+        self.assertEqual((res["result"], update.version_of(self.app)), ("updated", "0.3.0"))
+        self.assertTrue(os.path.exists(os.path.join(self.app, "new.txt")))
+        self.assertEqual(git(self.app, "status", "--porcelain", "--untracked-files=no"), "")
+        self.assertIsNone(self.pending())
+
+    def test_user_edits_made_after_the_interruption_are_kept(self):
+        """中断以后用户改过文件（新旧两版都有的，或新版才有的）：不覆盖，写明是哪个；处理完再接着做。"""
+        for i, (moved, name) in enumerate(((True, "standin"), (False, "standin"), (False, "new2.txt"))):  # moved：文件已经换成新版；否则还停在旧版
+            with self.subTest(moved=moved, name=name):
+                n = "0.%d.0" % (3 + i)
+                self.head_moved(n, {"new%d.txt" % i: n}, files_too=moved)
+                path = os.path.join(self.app, name)
+                self.write(name, "# 我改的\n", "a")
+                res = self.run_update()
+                self.assertEqual((res["result"], res["why"]), ("skipped", "dirty"))
+                self.assertIn(name, res["note"])
+                with open(path, encoding="utf-8") as f:
+                    self.assertTrue(f.read().endswith("# 我改的\n"))
+                self.assertIsNotNone(self.pending())
+                git(self.app, "checkout", "-q", "HEAD", "--", name)  # 用户放弃自己的改动
+                self.assertEqual(self.run_update()["result"], "updated")
+                self.assertEqual((update.version_of(self.app), self.pending()), (n, None))
+
+    def test_files_deleted_after_the_interruption_stay_deleted(self):
+        """中断以后用户删掉（或改名挪走）了新旧两版都有的文件：不恢复它，写明是哪个；新版才有、还没写出来的不算。"""
+        self.head_moved("0.3.0", {"new.txt": "x"})
+        path = os.path.join(self.app, "standin")
+        os.remove(path)
+        res = self.run_update()
+        self.assertEqual((res["result"], res["why"]), ("skipped", "dirty"))
+        self.assertIn("standin", res["note"])
+        self.assertNotIn("new.txt", res["note"])
+        self.assertFalse(os.path.exists(path))
+        self.assertIsNotNone(self.pending())
+        git(self.app, "checkout", "-q", "HEAD", "--", "standin")  # 照状态里写的办法放弃改动
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual((update.version_of(self.app), self.pending()), ("0.3.0", None))
+
+    def test_files_the_new_version_does_not_have_are_kept(self):
+        """中断以后用户 git add 的新文件、git mv 出来的文件：新版里没有，补齐会把它们删掉，所以也停下来；照提示处理完就接着升。"""
+        self.head_moved("0.3.0")
+        mine = ["mine%d.txt" % i for i in range(5)]
+        for name in mine:
+            self.write(name, "我的")
+        git(self.app, "add", *mine)
+        git(self.app, "mv", "standin", "renamed")
+        res = self.run_update()
+        self.assertEqual((res["result"], res["why"]), ("skipped", "dirty"))
+        self.assertIn("共 7 个", res["note"])  # 只列前 5 个，写明总数
+        self.assertTrue(all(os.path.exists(os.path.join(self.app, name)) for name in mine + ["renamed"]))
+        git(self.app, "checkout", "-q", "HEAD", "--", "standin")
+        for name in mine + ["renamed"]:  # checkout 会报找不到的，移走
+            os.rename(os.path.join(self.app, name), os.path.join(self.tmp, name))
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual((git(self.app, "status", "--porcelain"), self.pending()), ("", None))
+
+    def test_new_files_already_written_are_not_taken_for_edits(self):
+        """新版才有的文件已经写好、索引还停在旧版：内容就是新版的，不算用户改的，接着补齐。CRLF 检出也一样。"""
+        for ver, crlf in (("0.3.0", False), ("0.4.0", True)):
+            with self.subTest(crlf=crlf):
+                git(self.app, "config", "core.autocrlf", str(crlf).lower())
+                self.head_moved(ver, {"new-%s.txt" % ver: "x\n"})
+                self.write("new-%s.txt" % ver, "x\n", newline="\r\n" if crlf else "\n")
+                self.assertEqual(self.run_update()["result"], "updated")
+                self.assertEqual((update.version_of(self.app), self.pending()), (ver, None))
+
+    def test_files_cannot_be_completed_goes_back_to_old(self):
+        old, sha = self.head_moved("0.3.0")
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("reset",) and a[-1] == sha
+                               else real(root, *a, **kw)):
+            res = self.run_update()
+        self.assertEqual((res["result"], res["why"], self.head()), ("skipped", "merge", old))
+        self.assertIsNone(self.pending())
+
+    def cut_short(self, verb, damage):
+        """升级跑到某条 git 命令时进程被杀：先按 damage 把现场弄成写了一半的样子，再抛 KeyboardInterrupt。"""
+        real = update._git
+
+        def cut(root, *args, **kw):
+            if args[:1] == (verb,):
+                damage()
+                raise KeyboardInterrupt
+            return real(root, *args, **kw)
+        with mock.patch.object(update, "_git", cut), self.assertRaises(KeyboardInterrupt):
+            self.run_update()
+        self.assertTrue(self.pending())
+
+    def test_rollback_cut_short_goes_on_rolling_back(self):
+        """自检没过、正在退回时被杀，有文件删了还没写回或只写了一半：下次启动接着退回，不当成用户改的，不停在没过自检的版本上。"""
+        for n, damage in ((3, lambda: os.remove(os.path.join(self.app, "standin"))), (4, lambda: self.write("standin", ""))):
+            with self.subTest(n=n):
+                before, tag = self.head(), "v0.%d.0" % n
+                self.release(tag[1:], broken=True)
+                self.cut_short("reset", damage)
+                self.assertNotEqual(self.head(), before)
+                res = self.run_update()
+                self.assertEqual((res["result"], self.head()), ("rolled_back", before))
+                self.assertIn("已退回 0.2.0", update.describe(res))  # 写的是退回到的旧版本号，不是磁盘上刚才的新版本号
+                self.assertEqual(git(self.app, "status", "--porcelain"), "")
+                self.assertIn(tag, store.get_meta(self.db, "update_bad_tags").split())
+                self.assertIsNone(self.pending())
+                self.assertEqual(len(self.alerts()), n - 2)  # 每个坏版本只告警一次
+
+    def stuck(self):
+        return [r[0] for r in self.db.execute("SELECT text FROM notices WHERE key LIKE 'alert:update_stuck:%' ORDER BY id")]
+
+    def test_stuck_on_an_unchecked_version_holds_and_tells_once(self):
+        """停在没跑过自检的新版本上等人处理：结果带 hold（这一轮不派工人、不发送），紧急通知一次；收拾好了再说一声。"""
+        self.head_moved("0.3.0", files_too=True)
+        self.write("standin", "# 我改的\n", "a")
+        for _ in range(3):
+            self.assertIs(self.run_update()["hold"], True)
+        self.assertEqual(len(self.stuck()), 1)
+        self.assertIn("standin", self.stuck()[0])
+        self.assertEqual(self.db.execute("SELECT urgent FROM notices").fetchone()[0], 1)
+        git(self.app, "checkout", "-q", "HEAD", "--", "standin")
+        res = self.run_update()
+        self.assertEqual((res["result"], res.get("hold"), len(self.stuck())), ("updated", None, 2))
+
+    def test_unreadable_head_keeps_the_mark_and_holds(self):
+        """git 一时读不出当前提交：不能当成被人挪走了、把标记清掉。"""
+        self.head_moved("0.3.0", files_too=True)
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a == ("rev-parse", "HEAD") else real(root, *a, **kw)):
+            self.assertIs(self.run_update()["hold"], True)
+        self.assertTrue(self.pending())
+        self.assertEqual(self.run_update()["result"], "updated")
+
+    def test_new_files_left_by_an_interrupted_merge_do_not_block_later_upgrades(self):
+        """快进写到一半被杀（新文件写出来了、HEAD 还在旧版）：退回时清掉它们，下次照常升；后来别人写的同名文件不动。"""
+        before = self.head()
+        self.release("0.3.0", extra={"new.txt": "x\n", "empty.txt": "y\n", "mine.txt": "z\n"})
+        self.cut_short("merge", lambda: [self.write(*a) for a in (("new.txt", "x\n"), ("empty.txt", ""), ("mine.txt", "我的"))])
+        self.assertEqual(self.head(), before)
+        self.assertEqual((self.run_update()["why"], self.pending()), ("merge", None))
+        self.assertEqual(git(self.app, "status", "--porcelain"), "?? mine.txt")
+        res = self.run_update()
+        self.assertEqual((res["why"], res["note"]), ("clash", "mine.txt"))
+        os.remove(os.path.join(self.app, "mine.txt"))
+        self.assertEqual(self.run_update()["result"], "updated")
+        self.assertEqual(git(self.app, "status", "--porcelain"), "")
+
+    def test_leftovers_are_cleaned_in_a_crlf_checkout_and_retried_when_git_cannot_list_them(self):
+        git(self.app, "config", "core.autocrlf", "true")
+        self.release("0.3.0", extra={"new.txt": "x\n"})
+        self.cut_short("merge", lambda: self.write("new.txt", "x\n", newline="\r\n"))
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("diff",) else real(root, *a, **kw)):
+            self.run_update()
+        self.assertTrue(self.pending())  # 列不出来：留着标记，下次再清
+        self.run_update()
+        self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
+        self.assertEqual(self.run_update()["result"], "updated")
+
+    def test_rename_target_with_a_local_file_blocks_upgrade(self):
+        """新版本把文件改名到你本地已有文件的位置：也算同名，跳过，不覆盖也不清掉你的文件。"""
+        git(self.origin, "mv", "standin", "entry")
+        git(self.origin, "commit", "-q", "-m", "mv")
+        git(self.origin, "tag", "v0.3.0")
+        self.write("entry", "")
+        self.assertEqual(self.run_update()["why"], "clash")
+        self.assertTrue(os.path.exists(os.path.join(self.app, "entry")))
+
+    def test_failed_rollback_holds_only_on_the_new_version(self):
+        """退不回去时：还停在没过自检的新版本上就不派工人、不发送；已经是旧版本的照常运行。"""
+        real = update._git
+        self.release("0.3.0")
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] in (("reset",), ("merge",)) else real(root, *a, **kw)):
+            res = self.run_update()
+        self.assertEqual((res["result"], res["hold"]), ("rollback_failed", False))
+        self.run_update()
+        self.release("0.4.0", broken=True)
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("reset",) else real(root, *a, **kw)):
+            res = self.run_update()
+        self.assertEqual((res["result"], res["hold"]), ("rollback_failed", True))
+
+    def test_leftover_index_lock_holds_until_it_is_removed(self):
+        """git 被直接杀掉会留下 index.lock，补齐和退回都做不成：文件不是完整的旧版就停住、通知一次；删掉锁，下次启动接着退，那一轮只换代码。"""
+        lock = os.path.join(self.app, ".git", "index.lock")
+        for n, verb, want in ((3, "merge", "skipped"), (4, "reset", "rolled_back")):  # 快进写到一半（HEAD 还在旧版）；自检没过、退到一半
+            with self.subTest(verb=verb):
+                self.advance(60)
+                before, told = self.head(), len(self.stuck())
+                self.release("0.%d.0" % n, broken=True)
+                self.cut_short(verb, lambda: (self.write("standin", ""), open(lock, "w").close()))
+                for _ in range(2):
+                    res = self.run_update()
+                    self.assertEqual((res["result"], res["hold"], res.get("restart")), ("rollback_failed", True, None))
+                self.assertEqual(len(self.stuck()), told + 1)
+                self.assertIn("index.lock", self.stuck()[-1])
+                os.remove(lock)
+                res = self.run_update()
+                self.assertEqual((res["result"], res.get("hold"), res["restart"]), (want, None, True))
+                self.assertEqual((self.head(), git(self.app, "status", "--porcelain"), self.pending()), (before, "", None))
+                store.set_meta(self.db, "update_bad_tags", "v0.%d.0" % n)
+
+    def test_killed_between_rollback_and_cleanup_still_reports_the_bad_release(self):
+        """自检没过、已经退回旧版、还没清理就被杀：照样记成退回并通知；文件已经是完整的旧版，这一轮不用重启。"""
+        self.release("0.3.0", broken=True)
+        with mock.patch.object(update, "_sweep", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_update()
+        res = self.run_update()
+        self.assertEqual((res["result"], res.get("restart"), len(self.alerts()), self.pending()), ("rolled_back", None, 1, None))
+
+    def test_cleanup_is_retried_when_git_cannot_hash_a_file(self):
+        self.release("0.3.0", extra={"new.txt": "x\n"})
+        self.cut_short("merge", lambda: self.write("new.txt", "x\n"))
+        real = update._git
+        with mock.patch.object(update, "_git", lambda root, *a, **kw: (1, "") if a[:1] == ("hash-object",) else real(root, *a, **kw)):
+            self.run_update()
+        self.assertTrue(self.pending())
+        self.run_update()
+        self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
 
     def test_failed_rollback_is_reported_not_hidden(self):
         before = self.head()
@@ -237,7 +499,7 @@ class Interrupted(UpdateCase):
             res = self.run_update()
         self.assertEqual(res["result"], "rollback_failed")
         self.assertNotEqual(self.head(), before)
-        text = self.db.execute("SELECT text FROM notices WHERE key LIKE 'update_bad:%'").fetchone()[0]
+        text = self.stuck()[0]
         self.assertIn("没能退回", text)
         self.assertIn("reset --hard %s" % before, text)
         self.assertNotIn("已退回", update.describe(res))
@@ -247,36 +509,45 @@ class Interrupted(UpdateCase):
         self.assertIsNone(self.pending())
 
     def test_ignored_local_file_with_same_path_blocks_upgrade(self):
-        with open(os.path.join(self.app, ".git", "info", "exclude"), "a") as f:
+        with open(os.path.join(self.app, ".git", "info", "exclude"), "a", encoding="utf-8", newline="\n") as f:
             f.write("standin.ini\n")
         mine = os.path.join(self.app, "standin.ini")
-        with open(mine, "w") as f:
+        with open(mine, "w", encoding="utf-8", newline="\n") as f:
             f.write("我的配置")
         self.release("0.3.0", extra={"standin.ini": "仓库里的"})
         res = self.run_update()
         self.assertEqual((res["result"], res["why"]), ("skipped", "clash"))
         self.assertIn("standin.ini", update.describe(res))
-        with open(mine) as f:
+        with open(mine, encoding="utf-8") as f:
             self.assertEqual(f.read(), "我的配置")
         self.assertEqual(update.version_of(self.app), "0.2.0")
 
 
 @unittest.skipIf(os.name == "nt", "POSIX sh/ps git alias test")
 class GitCalls(UpdateCase):
+    def timed_out(self, script, *args):
+        """让 git 跑一段会超时的脚本，返回它写进最后一个 %s（pid 文件）的进程号。机器太慢、两秒还没写出来时，多给时间再跑一次。"""
+        pidfile = os.path.join(self.tmp, "pid")
+        for limit in (2, 30):
+            rc, _ = update._git(self.app, "-c", "alias.slow=!" + script % (args + (pidfile,)), "slow", timeout=limit)
+            self.assertEqual(rc, 1)
+            pids = read_pids(pidfile)
+            if pids:
+                os.remove(pidfile)
+                return pids[0]
+        self.fail("30 秒还没跑起来")
+
     def test_timeout_kills_the_whole_process_group(self):
-        pidfile = os.path.join(self.tmp, "child.pid")
-        rc, _ = update._git(self.app, "-c", "alias.hang=!sleep 30 & echo $! > %s; wait" % pidfile, "hang", timeout=1)
-        self.assertEqual(rc, 1)
-        with open(pidfile) as f:
-            pid = int(f.read())
-        for _ in range(50):  # 被杀的子进程要一会儿才被回收
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(0.1)
-        else:
-            self.fail("git 的子进程超时后还活着")
+        self.assertTrue(gone(self.timed_out("sleep 90 & echo $! > %s; wait")), "git 的子进程超时后还活着")
+
+    def test_timeout_lets_git_clean_up_its_lock_files_first(self):
+        """超时先发 SIGTERM，git 能删掉自己的 .lock；不理 SIGTERM 的照样杀掉。"""
+        mark = os.path.join(self.tmp, "cleaned")
+        self.timed_out("trap 'touch %s; exit 1' TERM; echo $$ > %s; sleep 90 & wait", mark)
+        self.assertTrue(os.path.exists(mark))
+        with mock.patch.object(update, "TERM_S", 1):
+            pid = self.timed_out("trap '' TERM; echo $$ > %s; while :; do sleep 1; done")
+        self.assertTrue(gone(pid), "不理 SIGTERM 的子进程还活着")
 
     def test_runs_without_a_controlling_terminal(self):
         rc, out = update._git(self.app, "-c", "alias.tty=!ps -o tty= -p $$", "tty")
@@ -295,7 +566,7 @@ class Skips(UpdateCase):
 
     def test_dirty_tree(self):
         self.release("0.3.0")
-        with open(os.path.join(self.app, "standin"), "a") as f:
+        with open(os.path.join(self.app, "standin"), "a", encoding="utf-8", newline="\n") as f:
             f.write("# 本地改动\n")
         self.assertSkipped("dirty")
 
@@ -306,7 +577,7 @@ class Skips(UpdateCase):
 
     def test_local_commit_means_not_descendant(self):
         self.release("0.3.0")
-        with open(os.path.join(self.app, "mine.txt"), "w") as f:
+        with open(os.path.join(self.app, "mine.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.write("x")
         git(self.app, "add", "mine.txt")
         git(self.app, "commit", "-q", "-m", "mine")
@@ -407,6 +678,42 @@ class LoopReexec(TickCase):
         self.assertEqual((len(calls), auto.call_count), (1, 2))  # 升级那一轮之后不再开新一轮
         self.assertEqual(calls[0][0], sys.executable)
         self.assertIn("已自动升级", out.getvalue())
+
+
+class HoldOnUncheckedVersion(TickCase):
+    """程序目录停在没过自检（或没跑成自检）的版本上：不派工人、不发送，批准过的草稿也不发；口令和给机主的通知照常。"""
+    mode = "notify"
+
+    def test_no_agent_and_no_send_until_sorted_out(self):
+        first = self.aming_says("周五的会改到几点？")
+        self.tick()
+        self.world.owner_commands_bot("发 1")
+        store.record_mode(self.db, "live", self.clock.now(), "test")
+        calls = len(self.agent_calls())
+        with mock.patch.object(update, "auto", return_value={"result": "skipped", "why": "dirty", "hold": True}):
+            second = self.aming_says("在吗")
+            for _ in range(2):
+                _, out = self.tick()
+            self.assertIn("不派工人、不发送", out)
+            text = io.StringIO()
+            loop.run(self.cfg, self.clock, self.lk, out=text, rounds=1)
+        self.assertIn("不派工人、不发送", text.getvalue())
+        self.assertEqual((len(self.agent_calls()), self.user_sends()), (calls, []))
+        self.assertTrue(any("草稿 1" in c["stdin"] for c in self.bot_sends()[1:]))  # 「发 1」的回执照发给机主
+        self.tick()
+        self.assertEqual([len(self.world.replies_to(m)) for m in (first, second)], [1, 1])
+
+
+class RestartAfterRollback(TickCase):
+    def test_round_that_went_back_sends_nothing_and_run_restarts(self):
+        """退回成功的那一轮，进程里载入的还是没过自检的代码：到此为止，换成旧版代码再跑。"""
+        self.aming_says("周五的会改到几点？")
+        with mock.patch.object(update, "auto", return_value={"result": "rolled_back", "restart": True}):
+            self.tick()
+            calls, out = [], io.StringIO()
+            loop.run(self.cfg, self.clock, self.lk, out=out, rounds=5, reexec=calls.append)
+        self.assertEqual((self.world.send_calls(), self.agent_calls(), len(calls)), ([], [], 1))
+        self.assertIn("已退回原来的版本", out.getvalue())
 
 
 class RunPicksUpNewCode(TickCase):

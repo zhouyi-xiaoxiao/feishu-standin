@@ -4,7 +4,7 @@
 
 While you are away, it reads the one-to-one Feishu chats on your allowlist as you, asks the AI service you configure to draft replies, and sends a reply only after it passes a send gate written in code. If you already have a Feishu CLI login, it can run without a bot and without publishing an app, using only that logged-in identity of yours.
 
-Version 0.3.0. Python 3.9+, standard library only, no install step. macOS, Windows and Linux.
+Version 0.3.1. Python 3.9+, standard library only, no install step. macOS, Windows and Linux; every push to a branch runs the full test suite on all three with Python 3.9 and 3.13, see [Actions](https://github.com/zhouyi-xiaoxiao/feishu-standin/actions/workflows/tests.yml).
 
 ## What it is not
 
@@ -150,7 +150,7 @@ Safeguards:
 - It never overwrites files you have not committed to git: if the new version adds a file at a path where you have a local file (even a config file ignored by `.gitignore`), the upgrade is skipped and the file is named.
 - It does not upgrade while a send is in flight, an approval is unused, or an agent is running; it waits for a later round.
 - After upgrading it runs `./standin selfcheck` with the new code (imports every module, reads the config, opens the database read-only and checks its version; no network). If that fails it goes back to the previous commit, marks that version as bad so it is not tried again, and tells you once. A failed fast-forward also goes back to the previous commit.
-- If an upgrade is interrupted halfway (power loss, killed process), the next start cleans up first: if the new code is already in place it runs the self-check, otherwise it goes back to the previous commit. If it cannot go back, it tells you, with the command to do it by hand.
+- If an upgrade is interrupted halfway (power loss, killed process), the next start cleans up first: if it had already moved to the new version, it replaces the remaining files and then runs the self-check. If a file matches neither version (you edited it, or it is half-written), it leaves the file alone, stops, tells you once, and starts no agent and sends nothing until that is sorted out. If the self-check had failed and it was going back, it goes on going back; if it had not moved yet, it goes back to the previous commit. Going back overwrites changes made to the program's files after the interruption. If it cannot go back, it tells you what to do; while the program's files are not a complete old version, it starts no agent and sends nothing.
 - git is called without a shell, with timeouts, and without running the repository's hooks; it runs detached from the terminal, so an ssh passphrase or host-key prompt fails instead of asking you in the terminal.
 
 By hand: `./standin update` checks and upgrades now; `./standin update --check` only says whether a new version exists; a running `./standin run` switches to the new code before its next round. To turn the automatic check off, set `[update] auto = off` in the config (the manual commands still work). An install from a downloaded archive is not a git checkout and does not upgrade itself.
@@ -213,6 +213,13 @@ If something may have been sent twice:
 - **Why no agent ran this round**: `./standin tick --verbose` says why, for example "waiting for you to reply first, 80 s left" (`wait_for_owner_s`, default 120 s), or "you spoke after these messages, yielding"; it also says whether this round read other private chats and @mentions, and when it will next.
 - **Why didn't it reply?** `./standin drafts` shows drafts and refusal codes (for example `owner_replied`: you already replied; `outside_hours`; `needs_owner`: looks like a commitment on your behalf; `text_secret`: looks like a secret). Small talk of at most 8 characters such as 「收到」 「好的」 「谢谢」 or "ok" is skipped without starting the agent.
 
+## Common questions
+
+- **Does it send messages automatically?** Not by default. A new install runs in dry-run mode and sends nothing. In notify mode it sends only the drafts you approve; in live mode it replies by itself in allowlisted one-to-one chats. Every reply goes through the same gate in `standin tick`.
+- **Which chats does it answer?** Only the one-to-one chats on your allowlist. Other private chats, group @mentions and watched groups produce a notice to you at most.
+- **What leaves this computer?** Messages are read and sent through the Feishu CLI, and text from allowlisted chats goes as prompts to the AI service you configure. Message text is also kept in a local SQLite file, 14 days by default. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md), item 28.
+- **Is it a bot, or an official Feishu product?** Neither. Replies are sent under your own Feishu login, and the project is not affiliated with Feishu.
+
 ## Known limitations
 
 See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) (Chinese and English). Which test backs each capability: [CLAIMS.md](CLAIMS.md). Reporting security issues: [SECURITY.md](SECURITY.md). Design rationale: [docs/HOW-IT-WORKS.zh.md](docs/HOW-IT-WORKS.zh.md) (Chinese).
@@ -220,3 +227,11 @@ See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) (Chinese and English). Which test
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Related projects
+
+- [wechat-local-gateway](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway)
+- [whatsapp-local-gateway](https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway)
+- [openclaw-foundry-socialos](https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos)
+
+Author: [Zhouyi Xiaoxiao](https://zhouyixiaoxiao.com/)

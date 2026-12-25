@@ -5,12 +5,14 @@
 两条路径共用同一份 fakelark.main，行为和 calls.jsonl 记录一致。
 """
 
+import contextlib
 import os
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -26,7 +28,7 @@ if HERE not in sys.path:
 from standin import clock as clockmod  # noqa: E402
 from standin import config as configmod  # noqa: E402
 from standin import lark as larkmod  # noqa: E402
-from standin import store  # noqa: E402
+from standin import store, worker  # noqa: E402
 from world import BOT_CHAT, FAKE_LARK, OWNER_ID, World, fakelark  # noqa: E402
 
 FAKE_AGENT = os.path.join(HERE, "fake_agent", "agent")
@@ -37,11 +39,11 @@ TEST_TMP = os.environ.get("STANDIN_TEST_TMPDIR") or ("/tmp" if os.path.isdir("/t
 
 BASE_CONFIG = {
     "standin": {"lark_cmd": None, "lark_profile": "standin", "state_dir": None, "timezone": "UTC",
-                "language": "zh", "lark_timeout_s": "5"},
+                "language": "zh", "lark_timeout_s": "60"},  # 只是上限：很忙的机器上假命令行冷启动也可能要好几秒
     "owner": {"name": "小周", "open_id": OWNER_ID, "bot_chat_id": BOT_CHAT},
     "reply": {},
     "agent": {"runtime": "command", "command": None,
-              "env_passthrough": "FAKE_AGENT_SCRIPT FAKE_AGENT_STATE FAKE_AGENT_CALLS"},
+              "env_passthrough": "FAKE_AGENT_SCRIPT FAKE_AGENT_STATE FAKE_AGENT_CALLS PYTHONDONTWRITEBYTECODE"},
     "owner_aware": {},
     "update": {"auto": "off"},  # 测试里绝不碰真实仓库；静默升级的测试用临时目录里的本地仓库
 }
@@ -54,19 +56,46 @@ def make_ready(tmp, name="ready"):
     return path
 
 
-def wait_ready(path, timeout=20.0):
+def wait_ready(path, timeout=180.0):
+    """等假代理挂住后写来的那一行；到时间还没来就算这条测试不过。"""
+    ln, end = "", time.monotonic() + timeout
     if hasattr(os, "mkfifo"):
-        with open(path) as f:
-            return f.readline()
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if os.path.isfile(path):
+        # 打开 FIFO 会一直等到有人来写；假代理没起来时到点自己写一下，免得整套测试卡死
+        guard = threading.Timer(timeout, lambda: open(path, "w").close())
+        guard.daemon = True
+        guard.start()
+        try:
             with open(path) as f:
                 ln = f.readline()
-            if ln:
-                return ln
+        finally:
+            guard.cancel()
+    else:
+        while not ln and time.monotonic() < end:
+            time.sleep(0.05)
+            if os.path.isfile(path):
+                with open(path) as f:
+                    ln = f.readline()
+    if not ln:
+        raise AssertionError("等了 %d 秒，假代理还没挂住" % timeout)
+    return ln
+
+
+def read_pids(path):
+    """假代理挂住以后写下的进程号（自己和孙进程）；还没写就是空的。"""
+    with contextlib.suppress(OSError), open(path) as f:
+        return [int(p) for p in f.read().split()]
+    return []
+
+
+def gone(pid, within=5.0):
+    """进程不在了；已经死了、只等收尸的僵尸也算。刚被杀的要过一会儿才退干净，等几秒；没被杀的假代理会睡 10 分钟，不会误判。"""
+    end = time.monotonic() + within
+    while True:
+        dead = not worker.group_alive(pid) if os.name == "nt" else subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] in ("", "Z", "X", "E")
+        if dead or time.monotonic() > end:
+            return dead
         time.sleep(0.05)
-    return ""
 
 
 class StandinTestCase(unittest.TestCase):
@@ -83,7 +112,10 @@ class StandinTestCase(unittest.TestCase):
         env = {"HOME": self.home, "USERPROFILE": self.home, "FAKE_LARK_WORLD": self.world.path,
                "STANDIN_CONFIG": self.ini_path,
                "FAKE_AGENT_STATE": os.path.join(self.tmp, "agent.state"),
-               "FAKE_AGENT_CALLS": os.path.join(self.tmp, "agent.calls.jsonl"), "STANDIN_AUTO_UPDATE": "off"}
+               "FAKE_AGENT_CALLS": os.path.join(self.tmp, "agent.calls.jsonl"), "STANDIN_AUTO_UPDATE": "off",
+               # 苹果自带的 Python 把标准库的字节码缓存写进 HOME；这里每个用例的 HOME 都是新的，
+               # 不关掉的话假代理每起一次多写四十来个小文件，盘忙的时候要几十秒
+               "PYTHONDONTWRITEBYTECODE": "1"}
         self._env = mock.patch.dict(os.environ, env)
         self._env.start()
         for k in ("STANDIN_TEST_CRASH_AT", "STANDIN_TEST_NOW", "FAKE_LARK_CALLS", "FAKE_AGENT_SCRIPT"):

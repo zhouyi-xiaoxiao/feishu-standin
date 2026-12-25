@@ -4,7 +4,7 @@
 
 你不在的时候，它以你本人的飞书身份读白名单里的一对一私聊，交给你配置的 AI 服务起草回复，回复过了一道写在代码里的发送闸门才会发出。已经有飞书命令行登录的话，可以不开机器人、不发布应用，只用这个登录好的你本人身份。
 
-版本 0.3.0。Python 3.9 以上，只用标准库，免安装。支持 macOS、Windows 和 Linux。
+版本 0.3.1。Python 3.9 以上，只用标准库，免安装。支持 macOS、Windows 和 Linux；每次往分支推送都在这三个系统上用 Python 3.9 和 3.13 各跑一遍全套测试，结果见 [Actions](https://github.com/zhouyi-xiaoxiao/feishu-standin/actions/workflows/tests.yml)。
 
 ## 它不是什么
 
@@ -150,7 +150,7 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 - 不覆盖你没提交给 git 的文件：新版本要放的文件和你本地的文件同名（哪怕是被 `.gitignore` 忽略的配置），这次就跳过并写明是哪个文件。
 - 有在途的发送、没用完的批准、在跑的代理时不升，等下一轮。
 - 升级后先用新代码跑一次 `./standin selfcheck`（导入全部模块、读配置、只读打开库核对版本，不联网）。不过就退回原来的提交，这个版本记成坏的、不再试，通知你一次。快进失败也退回原来的提交。
-- 升级做到一半被打断（断电、被杀），下次启动先收拾：已经换成新代码的补跑自检，没换完的退回原来的提交。退不回去时通知你，并写明手动退回的命令。
+- 升级做到一半被打断（断电、被杀），下次启动先收拾：已经切到新版本的，先把没换完的文件补齐再跑自检；有文件和新旧两版都不一样（你改过，或只写了一半）就不动它，停下来通知你一次，处理好之前不派工人、不发送。自检没过、正在退的接着退，还没切过去的退回原来的提交，这两种会盖掉中断以后对程序文件的改动。退不回去时通知你，并写明怎么处理；程序文件不是完整的旧版时，退回之前不派工人、不发送。
 - git 不经 shell 调用，带超时，不跑仓库里的钩子；脱离终端运行，ssh 要口令或要确认主机指纹时直接失败，不会在终端里问你。
 
 手动：`./standin update` 现在就查并升级，`./standin update --check` 只看有没有新版本；在跑的 `./standin run` 会在下一轮开始前换成新代码。不想要自动的，在配置里写 `[update] auto = off`（手动的照常能用）。下载压缩包装的不是 git 检出，不会自动升级。
@@ -221,26 +221,10 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 
 MIT，见 [LICENSE](LICENSE)。
 
-## FAQ / Common Questions
+## 相关项目
 
-### Does it send messages automatically?
-No. The default mode is rehearsal, and every real send goes through the single `standin tick` gate after checks.
-
-### Which conversations are handled?
-Only allowlisted one-to-one chats are delegated to an agent. Group mentions and other chats are reported to the owner without an automatic reply.
-
-### Where does data leave the machine?
-The project uses the configured local Feishu CLI profile and agent runtime. Its built-in controls do not make the external service local, so review your runtime configuration before enabling live mode.
-
-### Is it a bot framework?
-No. It is designed to act through the owner's authenticated Feishu identity and preserves the repository's unofficial, rehearsal-first boundary.
-
-## Related Projects & Author
-
-This repository is part of a local-first agent and messaging portfolio.
-
-- [feishu-standin](https://github.com/zhouyi-xiaoxiao/feishu-standin)
 - [wechat-local-gateway](https://github.com/zhouyi-xiaoxiao/wechat-local-gateway)
 - [whatsapp-local-gateway](https://github.com/zhouyi-xiaoxiao/whatsapp-local-gateway)
 - [openclaw-foundry-socialos](https://github.com/zhouyi-xiaoxiao/openclaw-foundry-socialos)
-- [Zhouyi Xiaoxiao](https://zhouyixiaoxiao.com/)
+
+作者：[Zhouyi Xiaoxiao](https://zhouyixiaoxiao.com/)

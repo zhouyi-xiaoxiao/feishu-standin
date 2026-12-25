@@ -12,7 +12,7 @@ import threading
 import unittest
 from unittest import mock
 
-from base import ENTRY, make_ready, wait_ready
+from base import ENTRY, gone, make_ready, read_pids, wait_ready
 from standin import cli, config, lark as larkmod, loop, outbox, scan, store, worker
 from tickkit import AMING, OWNER_ID, TickCase
 
@@ -24,19 +24,6 @@ def _quiet_cli(*args):
 
 
 PREFIX = "我是小周的 AI 助手，先替小周回一下："
-
-
-def gone(pid):
-    if os.name == "nt":
-        return not worker.group_alive(pid)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    try:  # 已退出但还没被回收的僵尸也算没了
-        return os.waitpid(pid, os.WNOHANG)[0] == pid
-    except ChildProcessError:
-        return False
 
 
 class DryRun(TickCase):
@@ -79,6 +66,16 @@ class NotifyMode(TickCase):
         self.assertEqual(bot[0]["flags"]["--user-id"], OWNER_ID)
         self.assertIn("草稿 1", bot[0]["stdin"])
 
+    def test_restored_newlines_survive_draft_and_approval(self):
+        self.script({"mode": "auto", "text": Live.LITERAL})
+        mid = self.aming_says("两件事看一下")
+        self.tick()
+        self.assertEqual(self.drafts()[0]["text"], Live.RESTORED)
+        self.world.owner_commands_bot("发 1")
+        self.tick()
+        self.assertEqual([m["text"] for m in self.world.replies_to(mid)], [Live.RESTORED])
+        self.assertEqual((self.outbox_states(), self.locked()), (["sent"], False))
+
     def test_approve_sends_next_tick_once(self):
         mid = self.aming_says("周五的会改到几点？")
         self.tick()
@@ -106,6 +103,30 @@ class Live(TickCase):
         self.assertEqual(self.outbox_states(), ["sent"])
         cc = [c for c in self.bot_sends() if "本轮代发" in c["stdin"]]
         self.assertEqual(len(cc), 1)  # 抄送机主一条
+
+    # ---- 正文里的字面 \\n：还原成真换行再发，读回、对账、批准都拿还原后的正文比 ----
+
+    LITERAL, RESTORED = "第一件：收到\\n第二件：小周回来后看", PREFIX + "第一件：收到\n第二件：小周回来后看"
+
+    def test_restored_newlines_match_on_readback(self):
+        self.script({"mode": "auto", "text": self.LITERAL})
+        mid = self.aming_says("两件事看一下")
+        self.tick()
+        self.assertEqual([c["stdin"] for c in self.user_sends()], [self.RESTORED])
+        self.assertEqual([m["text"] for m in self.world.replies_to(mid)], [self.RESTORED])
+        self.assertEqual(self.outbox_states(), ["sent"])  # 读回一致才是 sent，不一致会是 sent_unverified 并锁会话
+        self.assertFalse(self.locked())
+
+    def test_restored_newlines_match_on_reconcile(self):
+        self.script({"mode": "auto", "text": self.LITERAL})
+        mid = self.aming_says("两件事看一下")
+        self.world.set_fault("send_timeout_but_persisted", 1)
+        self.tick()
+        self.assertEqual(self.outbox_states(), ["unknown"])
+        self.tick()
+        self.assertEqual(self.outbox_states(), ["sent"])
+        self.assertFalse(self.locked())
+        self.assertEqual([m["text"] for m in self.world.replies_to(mid)], [self.RESTORED])
 
     def test_timeout_but_persisted_locks_then_reconciles(self):
         mid = self.aming_says("在吗")
@@ -287,16 +308,19 @@ class Live(TickCase):
     def test_worker_timeout_kills_group_counts_attempt(self):
         pid_file = os.path.join(self.tmp, "pids")
         self.script({"mode": "hang", "grandchild": True, "ignore_term": True, "pid_file": pid_file})
-        self.cfg.agent.timeout_s = 3  # 假代理在慢机器上冷启动要一秒多
         mid = self.aming_says("在吗")
-        with mock.patch.object(worker, "KILL_GRACE_S", 1):
-            self.tick()
-        self.assertEqual(self.attempts(mid), 1)
-        self.assertEqual(self.status(mid), "new")
-        with open(pid_file) as f:
-            self.assertTrue(all(gone(int(p)) for p in f.read().split()))
+        for n, limit, advance, status in ((1, 10, 60, "new"), (2, 120, 601, "failed")):
+            self.cfg.agent.timeout_s = limit
+            with mock.patch.object(worker, "KILL_GRACE_S", 1):
+                self.tick(advance=advance)
+            self.assertEqual((self.attempts(mid), self.status(mid)), (n, status))
+            pids = read_pids(pid_file)
+            if pids:  # 机器太慢、10 秒还没挂住时，才会多给时间再派一次
+                break
+        self.assertEqual(len(pids), 2)
+        self.assertTrue(all(gone(p) for p in pids))
         self.assertIsNone(store.get_meta(self.db, "runtime_unavailable_until"))
-        self.assertEqual(self.rows("SELECT outcome FROM runs")[0][0], "timeout")
+        self.assertEqual({r[0] for r in self.rows("SELECT outcome FROM runs")}, {"timeout"})
 
     def test_not_logged_in_marks_unavailable_once(self):
         self.script({"mode": "not_logged_in"})
@@ -548,7 +572,7 @@ class Guards(TickCase):
         wait_ready(fifo)  # 工人挂住了
         with mock.patch.dict(os.environ, {"STANDIN_TEST_NOW": repr(self.clock.now())}):
             self.assertEqual(_quiet_cli("stop"), 0)
-        th.join(30)
+        th.join(180)
         self.assertFalse(th.is_alive())
         self.assertEqual(self.user_sends(), [])
         self.assertEqual(self.rows("SELECT outcome FROM runs")[0][0], "killed")
@@ -582,14 +606,21 @@ class RunLoop(TickCase):
 
     @unittest.skipIf(os.name == "nt", "POSIX signal delivery test")
     def test_sigint_while_waiting_exits_cleanly(self):
+        before, real = signal.getsignal(signal.SIGINT), loop.tick
         t = threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGINT))
-        t.start()
-        rc, lines = self.run_loop()  # 间隔 60 秒：信号到的时候正在等下一轮
+
+        def tick_then_signal(*a, **k):  # 第一轮跑完再计时：早了处理函数还没装上，信号会打断整套测试
+            try:
+                return real(*a, **k)
+            finally:
+                t.start()
+        with mock.patch.object(loop, "tick", tick_then_signal):
+            rc, lines = self.run_loop()  # 间隔 60 秒：信号到的时候正在等下一轮
         t.join()
         self.assertEqual(rc, 0)
         self.assertEqual(len([x for x in lines if "轮：" in x]), 1)
         self.assertIn("已退出", lines[-1])
-        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)  # 处理函数还原了
+        self.assertIs(signal.getsignal(signal.SIGINT), before)  # 处理函数还原了
 
     @unittest.skipIf(os.name == "nt", "POSIX SIGTERM signal delivery test")
     def test_sigterm_kills_running_worker_and_exits(self):
@@ -600,10 +631,9 @@ class RunLoop(TickCase):
         proc = subprocess.Popen([sys.executable, ENTRY, "run"], env=self.subprocess_env(), cwd=self.tmp,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            with open(fifo) as f:  # 工人挂住了
-                f.readline()
+            wait_ready(fifo)  # 工人挂住了
             proc.send_signal(signal.SIGTERM)
-            out, err = proc.communicate(timeout=60)
+            out, err = proc.communicate(timeout=180)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -659,10 +689,9 @@ class RunLoop(TickCase):
         proc = subprocess.Popen([sys.executable, ENTRY, "run"], env=self.subprocess_env(), cwd=self.tmp,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            with open(fifo) as f:  # 第一批已经起草好，第二批挂住了
-                f.readline()
+            wait_ready(fifo)  # 第一批已经起草好，第二批挂住了
             proc.send_signal(signal.SIGINT)
-            out, err = proc.communicate(timeout=60)
+            out, err = proc.communicate(timeout=180)
         finally:
             if proc.poll() is None:
                 proc.kill()

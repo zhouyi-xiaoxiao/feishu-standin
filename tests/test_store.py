@@ -92,6 +92,34 @@ class OpenTest(StandinTestCase):
         db.close()
 
 
+class WindowsAclText(unittest.TestCase):
+    """win_acl_private 的判断部分（SDDL 文本），在哪个系统上都能测。"""
+
+    ACE = "standin.db\nD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;%s)"
+
+    def test_current_user_only(self):
+        me = "S-1-5-21-1-2-3-1001"
+        self.assertTrue(store.sddl_private(self.ACE % me, me))
+        for other in ("S-1-5-21-1-2-3-1002", "WD", "BU", "AU"):
+            self.assertFalse(store.sddl_private(self.ACE % other, me), other)
+        self.assertFalse(store.sddl_private("", me))
+        self.assertFalse(store.sddl_private("乱码", me))
+
+    def test_builtin_administrator_is_exported_as_la(self):
+        local, domain, me = "S-1-5-21-1-2-3-500", "S-1-5-21-9-9-9-500", "S-1-5-21-1-2-3-1001"
+        self.assertTrue(store.sddl_private(self.ACE % "LA", local, local))
+        for sid, la in ((me, local), (domain, local), (local, ""), (domain, "")):  # 别的用户、域管理员（末段也是 500）、读不出本机的：都不算
+            self.assertFalse(store.sddl_private(self.ACE % "LA", sid, la), (sid, la))
+
+    @unittest.skipUnless(os.name == "nt", "只有 Windows 能解析 LA")
+    def test_windows_resolves_la(self):
+        self.assertRegex(store._win_la_sid(), r"^S-1-5-21-[0-9-]+-500$")
+
+    @unittest.skipIf(os.name == "nt", "别的系统上没有这个接口")
+    def test_la_is_empty_when_it_cannot_be_resolved(self):
+        self.assertEqual(store._win_la_sid(), "")
+
+
 class SchemaTest(StandinTestCase):
     def setUp(self):
         super().setUp()
@@ -196,9 +224,9 @@ class LockTest(StandinTestCase):
                 print("BUSY")
         """ % (SRC, self.state_dir))
         with store.tick_lock(self.state_dir):
-            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=30)
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=180)
         self.assertEqual(out.stdout.strip(), "BUSY")
-        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=180)
         self.assertEqual(out.stdout.strip(), "GOT")
 
 

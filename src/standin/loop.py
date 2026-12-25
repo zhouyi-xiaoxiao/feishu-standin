@@ -30,6 +30,8 @@ def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel
             stats["busy"] = True
         return 0
 
+HELD = "上次自动升级没做完，程序文件不是一个自检过的版本"
+
 def _default_reexec(argv):
     if os.name == "nt":
         raise SystemExit(subprocess.call(argv))
@@ -74,7 +76,7 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec
     if cancel.is_set():
         out.write("收到退出信号，已退出\n")
     elif stats.get("updated") or moved:  # 升级过了：换成新代码重新执行自己，参数照旧
-        out.write("已自动升级，用新版本重新启动\n")
+        out.write("已退回原来的版本，重新启动\n" if stats.get("updated") == "back" else "已自动升级，用新版本重新启动\n")
         out.flush()
         reexec([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
     return 0
@@ -111,6 +113,8 @@ def _summary(cfg, clock, n, box, stats, took):
         return head + "另一轮 tick 正在跑，这一轮跳过"
     if stats.get("stopped"):
         return head + "已停机（STOP），不派工人、不发送；./standin start 恢复"
+    if stats.get("held"):
+        return head + "%s，不派工人、不发送；处理办法见 ./standin status" % HELD
     if "pending" not in stats:
         return head + "没有跑完（退出码 %s，原因见上面）" % box.get("rc")
     return head + "新消息 %d 条，派工人 %d 批，发送 %d 条，草稿 %d 份，待处理 %d 条（%.1f 秒）" % (
@@ -126,16 +130,17 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
         return 2
     t0, stats, cancel = clock.now(), {} if stats is None else stats, cancel or threading.Event()
     try:
-        if update.auto(db, cfg, clock, say).get("result") == "updated":  # 只在一轮的最开头；这一轮到此为止，下一轮用新代码
-            stats["updated"] = True
+        up = update.auto(db, cfg, clock, say)
+        if up.get("result") == "updated" or up.get("restart"):  # 只在一轮的最开头；这一轮到此为止，下一轮用换好的代码
+            stats["updated"] = "back" if up.get("restart") else True
             store.set_meta(db, "last_tick", clock.now())
             return 0
         _login_warn(db, cfg, lark, clock)
         fresh, hold = _commands(db, cfg, lark, clock, say), _no_bot_live(db, cfg, clock, say)
-        if owner.stopped(cfg):
-            say("已停机（STOP）：不派工人、不发送")
-            stats["stopped"] = True
-            notify.flush(db, cfg, lark, clock, store.current_mode(db, cfg))  # 「已停」的回执要让机主看到
+        if owner.stopped(cfg) or up.get("hold"):  # hold：程序目录停在没过自检的版本上，和停机一样只读口令、发通知
+            stats["stopped" if owner.stopped(cfg) else "held"] = True
+            say("已停机（STOP）：不派工人、不发送" if stats.get("stopped") else "%s：不派工人、不发送" % HELD)
+            notify.flush(db, cfg, lark, clock, store.current_mode(db, cfg))  # 「已停」的回执、升级停住的通知要让机主看到
             store.set_meta(db, "last_tick", clock.now())
             return 0
         for oid, state, note in outbox.reconcile(db, cfg, lark, clock):
