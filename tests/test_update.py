@@ -374,6 +374,7 @@ class Interrupted(UpdateCase):
                 self.assertNotEqual(self.head(), before)
                 res = self.run_update()
                 self.assertEqual((res["result"], self.head()), ("rolled_back", before))
+                self.assertIn("已退回 0.2.0", update.describe(res))  # 写的是退回到的旧版本号，不是磁盘上刚才的新版本号
                 self.assertEqual(git(self.app, "status", "--porcelain"), "")
                 self.assertIn(tag, store.get_meta(self.db, "update_bad_tags").split())
                 self.assertIsNone(self.pending())

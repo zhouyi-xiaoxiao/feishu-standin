@@ -163,7 +163,8 @@ def _recover(root, db, cfg, now, python, cur):
     """上次升级没做完就断了。HEAD 已是新标签：自检没过、正在退的接着退，否则把工作区对齐到它、补跑自检；还在原来的提交就把工作区退回原样；
     被人挪走了就只清标记。用户改过文件或 git 读不出来：停下来，不派工人、不发送，通知一次。"""
     old, tag, sha = json.loads(store.get_meta(db, "update_pending"))
-    (rc, head), res = _git(root, "rev-parse", "HEAD"), {"result": "skipped", "why": "merge", "from": cur, "to": tag[1:]}
+    was = re.search(r'__version__ = "([^"]+)"', _git(root, "show", old + ":src/standin/__init__.py")[1])  # 磁盘上可能已经是新版的版本号
+    (rc, head), res = _git(root, "rev-parse", "HEAD"), {"result": "skipped", "why": "merge", "from": was.group(1) if was else cur, "to": tag[1:]}
     if head == sha and tag in (store.get_meta(db, "update_bad_tags") or "").split():  # 这时和两版都不一样的文件是退到一半的，不是用户改的
         return _rollback(root, db, cfg, now, dict(res, result="rolled_back"), old, tag, sha, True)
     if rc or head == sha:  # HEAD 到了不等于文件都写完了：不对齐就会拿旧文件过自检，还记成已升级
