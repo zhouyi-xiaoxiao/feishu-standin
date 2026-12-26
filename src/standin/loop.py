@@ -12,6 +12,7 @@ from . import __version__, clock as clockmod, config, doctor, gate, notify, outb
 from .lark import Lark
 
 BACKOFF_S, RUNTIME_DOWN_S, CONTEXT_N, ERRORS_ALERT = 600, 1800, 20, 3  # ERRORS_ALERT：run 连续出错几轮提醒机主
+MOVED_ALERT = 5  # 程序文件连着几轮都在变就提醒机主
 
 def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel=None):
     """跑一轮，返回退出码。拿不到锁打印 BUSY 返回 0；库打不开走本机兜底通知返回 2。
@@ -68,6 +69,8 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec
             if (errs := errs + 1 if box.get("error") else 0) == ERRORS_ALERT:  # 库可能就是病根：走本机兜底通知
                 notify.local_fallback(cfg, "standin run 连续 %d 轮出错：%s" % (errs, box["error"]), clock.now())
             if stats.get("updated") and not cancel.is_set():
+                if stats["updated"] == "moved":  # 可能还有人在改：隔满一个间隔再重启，免得新进程一起来又不一样，来回空转
+                    cancel.wait(max(0.0, cfg.standin.tick_interval_s - (time.monotonic() - t0)))
                 break
             if rounds is None or n < rounds:
                 cancel.wait(max(0.0, cfg.standin.tick_interval_s - (time.monotonic() - t0)))
@@ -142,11 +145,19 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
             stats["updated"] = "back" if up.get("restart") else True if up.get("result") == "updated" else "moved"
             if stats["updated"] == "moved":
                 say("程序文件和这个进程启动时的不一样了：这一轮不派工人、不发送，下一轮用现在的文件")
+                store.set_meta(db, "code_moved", n := int(store.get_meta(db, "code_moved", 0)) + 1)
+                if n >= MOVED_ALERT and notify.alert(db, clock.now(), "code_moving", True, "程序目录里的文件一直在变，连着 %d 轮没有派工人、没有发送。"
+                                                     "看看是什么在改 src/standin 下的文件，停下来就自动恢复" % n):
+                    notify.flush(db, cfg, lark, clock, store.current_mode(db, cfg))
             store.set_meta(db, "last_tick", clock.now())
             return 0
         _login_warn(db, cfg, lark, clock)
-        notify.alert(db, clock.now(), "code_unreadable", code == "unreadable",
-                     UNREADABLE + "。读得出之前不派工人、不发送，看看这个目录的权限和磁盘" if code == "unreadable" else "程序目录里的文件读得出了，继续代回")
+        if not up.get("hold"):
+            notify.alert(db, clock.now(), "code_unreadable", bool(held),
+                         UNREADABLE + "。读得出之前不派工人、不发送，看看这个目录的权限和磁盘" if held else "程序目录里的文件读得出了，继续代回")
+        if not held and store.get_meta(db, "code_moved"):
+            db.execute("DELETE FROM meta WHERE k = 'code_moved'")
+            notify.alert(db, clock.now(), "code_moving", False, "程序目录里的文件不再变了，继续代回")
         fresh, hold = _commands(db, cfg, lark, clock, say), _no_bot_live(db, cfg, clock, say)
         if owner.stopped(cfg) or held:  # 程序目录停在没过自检的版本上，或者读不出：和停机一样只读口令、发通知
             stats["stopped" if owner.stopped(cfg) else "held"] = held or True

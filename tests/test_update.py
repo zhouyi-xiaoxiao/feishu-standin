@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -815,18 +816,47 @@ class RunLoadedMixedFiles(TickCase):
         told = [r[0] for r in self.db.execute("SELECT text FROM notices WHERE key LIKE 'alert:code_unreadable:%'")]
         self.assertEqual(len(told), 1, told)
         self.assertNotIn(self.tmp, told[0])  # 不把本机路径写进飞书
+        count = lambda: self.rows("SELECT count(*) FROM notices WHERE key LIKE 'alert:code_unreadable:%'")[0][0]  # noqa: E731
+        with mock.patch.object(update, "auto", lambda *args, **kw: {"result": "skipped", "why": "dirty", "hold": True}):
+            self.tick()  # 又碰上升级停住：没去比，不能说「读得出了」
+        self.assertEqual(count(), 1)
         self.tick()
-        self.assertEqual(len(self.world.replies_to(mid)), 1)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM notices WHERE key LIKE 'alert:code_unreadable:%'").fetchone()[0], 2)  # 恢复了也说一声
+        self.assertEqual((len(self.world.replies_to(mid)), count()), (1, 2))  # 恢复了也说一声
 
-    def test_nothing_to_compare_with(self):
-        """启动时就读不出：现在读得出了就换成现在的，还读不出就停住；程序不在 src/standin 下跑的没法比，照常跑，不会每轮都停。"""
+    def test_restart_waits_for_the_next_interval(self):
+        """文件要是一直有人在改，新进程第一轮就又不一样：隔满一个间隔再重启，不空转。"""
+        self.cfg.standin.tick_interval_s = 1
+        self.write("loop.py", "旧版\n")
+        calls, t0 = [], time.monotonic()
+        loop.run(self.cfg, self.clock, self.lk, out=io.StringIO(), rounds=5, reexec=lambda argv: calls.append(time.monotonic() - t0))
+        self.assertEqual(len(calls), 1)
+        self.assertGreaterEqual(calls[0], 1)
+
+    def test_files_that_keep_changing_are_told_to_the_owner_once(self):
+        mid = self.aming_says("周五的会改到几点？")
+        told = lambda: self.rows("SELECT text FROM notices WHERE key LIKE 'alert:code_moving:%'")  # noqa: E731
+        for n in range(1, 8):  # 每一轮都是新进程，载入以后文件又变了
+            self.write("loop.py", "第 %d 次改\n" % n)
+            self.tick()
+            self.assertEqual(len(told()), int(n >= loop.MOVED_ALERT), n)
+            update.LOADED = update.code_of(self.app)
+        self.assertEqual((self.world.replies_to(mid), self.agent_calls()), ([], []))
+        self.assertIn("一直在变", self.bot_sends()[0]["stdin"])
+        self.tick()  # 不变了：照常代回，说一声
+        self.assertEqual((len(self.world.replies_to(mid)), len(told())), (1, 2))
+        self.write("loop.py", "隔了一阵又改一次\n")
+        self.tick()
+        self.assertEqual(len(told()), 2)  # 重新数，只改一次不算
+
+    def test_unreadable_at_startup(self):
+        """启动时就读不出：现在读得出了就换成现在的，还读不出就停住，不管是文件还是目录读不出。
+        程序不是从 src/standin 下跑的没法比，照常跑，不会每轮都停。"""
         with mock.patch.object(update, "LOADED", None):
             self.assertEqual(update.code_state(), "moved")
-            with mock.patch.object(update, "code_of", lambda root: None):
-                self.assertEqual(update.code_state(), "unreadable")
             with mock.patch.object(update, "ROOT", os.path.join(self.tmp, "gone")):
-                self.assertEqual(update.code_state(), "same")
+                self.assertEqual(update.code_state(), "unreadable")
+                with mock.patch.object(update, "IN_PLACE", False):
+                    self.assertEqual(update.code_state(), "same")
 
 
 class Commands(UpdateCase):

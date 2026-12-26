@@ -64,14 +64,15 @@ def code_of(root):
     return h.hexdigest()
 
 LOADED = code_of(ROOT)  # 这个进程启动时磁盘上的代码，也就是它载入的那份
+IN_PLACE = os.path.dirname(os.path.abspath(__file__)) == os.path.join(ROOT, "src", "standin")  # 是不是从程序目录里跑的，只看路径
 
 def code_state():
     """拿磁盘上的代码和这个进程载入的比。same：同一份；moved：不是同一份了（启动时可能正好新旧文件混着，后来别处收拾好了，
-    版本号不一定看得出来）；unreadable：现在读不出。程序不在 src/standin 下跑的没法比，当 same。"""
+    版本号不一定看得出来）；unreadable：现在读不出。程序不是从 src/standin 下跑的没法比，当 same。"""
+    if not IN_PLACE:
+        return "same"
     now = code_of(ROOT)
-    if now is None:
-        return "unreadable" if LOADED or os.path.isdir(os.path.join(ROOT, "src", "standin")) else "same"
-    return "same" if now == LOADED else "moved"
+    return "unreadable" if now is None else "same" if now == LOADED else "moved"
 
 def _ver(s):
     m = TAG_RE.fullmatch(s)
