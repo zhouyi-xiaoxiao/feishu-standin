@@ -110,6 +110,9 @@ def run(root, db, cfg, clock, check=False, python=None):
     rc, old = _git(root, "rev-parse", "--verify", "HEAD")
     rc2, added = _git(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", sha)
     clash = [f for f in added.split("\0") if f and os.path.lexists(os.path.join(root, f))]
+    if clash:  # 不说的话会一直停在旧版。每个新版本只说一次；旧版照常运行，不算紧急
+        notify.enqueue(db, now, "alert", "update_clash:" + tag, "自动升级到 %s 没有做：新版本要放的文件，你本地已经有同名的，没有覆盖：%s%s。不是你建的，就是上次升级中断留下的，删掉它；是你自己的，先移到别处。挪开以后，下次检查时会再升；现在的版本照常运行" % (
+            tag[1:], "、".join(clash[:5]), "，共 %d 个" % len(clash) if len(clash) > 5 else ""))
     if rc or rc2 or not old or clash:  # 被 .gitignore 忽略的本地文件（例如配置）git 会直接覆盖，先拦下
         return _note(db, now, dict(res, result="skipped", why="clash" if clash else "head", note="、".join(clash[:5])))
     store.set_meta(db, "update_pending", json.dumps([old, tag, sha]))  # 中途被杀，下次启动认得出这次没做完

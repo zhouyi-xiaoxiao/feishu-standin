@@ -431,6 +431,23 @@ class Interrupted(UpdateCase):
         self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
         self.assertEqual(self.run_update()["result"], "updated")
 
+    def test_half_written_new_file_is_told_to_the_owner_once_per_version(self):
+        """新文件只写了一半就被停：以后的升级都报同名。每个新版本通知机主一次，写明是哪个文件；删掉就照常升。"""
+        told = lambda: [r[0] for r in self.db.execute("SELECT text FROM notices WHERE key LIKE 'update_clash:%' ORDER BY id")]  # noqa: E731
+        self.release("0.3.0", extra={"new.txt": "x\ny\n"})
+        self.cut_short("merge", lambda: self.write("new.txt", "x\n"))
+        self.assertEqual((self.run_update()["why"], told()), ("merge", []))
+        for _ in range(3):
+            self.advance(86400)
+            self.assertEqual(self.run_update()["why"], "clash")
+        self.assertEqual(len(told()), 1)
+        self.assertIn("new.txt", told()[0])
+        self.assertIn("0.3.0", told()[0])
+        self.release("0.4.0")
+        self.assertEqual((self.run_update()["why"], len(told())), ("clash", 2))
+        os.remove(os.path.join(self.app, "new.txt"))
+        self.assertEqual((self.run_update()["result"], len(told())), ("updated", 2))
+
     def test_rename_target_with_a_local_file_blocks_upgrade(self):
         """新版本把文件改名到你本地已有文件的位置：也算同名，跳过，不覆盖也不清掉你的文件。"""
         git(self.origin, "mv", "standin", "entry")
