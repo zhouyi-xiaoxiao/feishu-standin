@@ -189,7 +189,11 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 超时杀整个进程组（含孙进程），算普通失败，次数加 1 | `test_e2e.Live.test_worker_timeout_kills_group_counts_attempt`、`test_worker.RunTest.test_timeout_kills_whole_group`、`test_worker.RunTest.test_timeout_term_is_enough_when_respected` |
 | 运行时不可用只认明确信号：标 30 分钟、不计次、只通知一次 | `test_e2e.Live.test_not_logged_in_marks_unavailable_once`、`test_runtimes.UnavailableTest.test_explicit_signals`、`test_runtimes.UnavailableTest.test_other_failures_are_not_unavailable`、`test_worker.RunTest.test_not_logged_in_is_unavailable_and_not_counted`、`test_worker.RealRuntimeShapeTest.test_claude_not_logged_in` |
 | 模型回复里碰巧写了「429」不算不可用 | `test_worker.RealRuntimeShapeTest.test_claude_reply_mentioning_429_is_not_unavailable` |
-| 次数只在真正起进程时加 | `test_worker.RunTest.test_spawn_failed_not_started` |
+| 起工人前先记次数，没真正起来的还回去 | `test_worker.RunTest.test_spawn_failed_not_started`、`test_033_crash.CrashAccounting.test_what_is_not_a_failure_gives_the_count_back` |
+| 整个进程崩在工人途中也算一次；次数用完就不再起工人，告诉机主一次 | `test_033_crash.CrashAccounting.test_a_crash_is_counted_and_the_message_is_tried_again`、`test_033_crash.CrashAccounting.test_crashing_every_round_ends_at_the_owner` |
+| 工人给的任何字符串里有半个表情符号，算本批一次格式错误，整轮不崩 | `test_033_surrogate.SurrogateOutput.test_surrogate_in_any_worker_string_is_a_batch_failure` |
+| 502、断流不占失败次数，隔 10、20、40 分钟再试，连着 4 次才放弃并告诉机主；跑成过一次就重新数 | `test_033_transient.TransientRetry.test_a_short_outage_does_not_use_up_the_attempts`、`test_033_transient.TransientRetry.test_four_in_a_row_end_at_the_owner`、`test_033_transient.TransientRetry.test_an_outage_before_the_last_good_run_is_not_counted` |
+| 工人正常退出、只是正文里写了「network error」，不算断线 | `test_033_transient.TransientRetry.test_the_same_words_in_a_normal_exit_are_a_malformed_answer` |
 | 次数用完上报机主 | `test_e2e.Live.test_attempts_exhausted_reports_to_owner` |
 | 解析 Claude Code 的结果信封、Codex 的结果文件、任意命令的最后一个 JSON | `test_worker.ParseTest.test_claude_envelope`、`test_worker.ParseTest.test_codex_reads_out_file`、`test_worker.ParseTest.test_command_takes_last_actions_object`、`test_worker.RealRuntimeShapeTest.test_claude`、`test_worker.RealRuntimeShapeTest.test_codex_reads_last_message_file` |
 | stderr 只留前 4KB 并脱敏，日志不记正文 | `test_worker.RunTest.test_stderr_redacted_and_clipped_no_text_in_log` |

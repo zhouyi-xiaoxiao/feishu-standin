@@ -1,5 +1,13 @@
 # 更新记录 / Changelog
 
+## 0.3.3（未发布）
+
+- **修复：代理的输出里带半个表情符号时，整轮崩掉**：下一轮又重来，每轮白起一次模型，别的会话也跟着不回。现在算这批消息的一次格式错误，10 分钟后重试，别的会话照常。
+- **修复：每轮都崩在代理途中时，永远不会告诉你**：以前次数是代理跑完才记的，进程被杀、断电就等于没记，消息一轮轮重来。现在起代理之前先记，用完 `max_attempts` 就告诉你「助手没能处理」。没登录、额度用完、你叫停、你自己回了、对方改口这些不算失败的，照旧还回去。
+- **断线不再用掉失败次数**：502、503、504、断流、连接重置以前和「写得不对」算在一起，断两次就放弃，恢复了也不再试。现在单独数：依次等 10、20、40 分钟再试，连着 4 次都断才放弃并告诉你；中间跑成过一次就重新数。
+
+用 `git clone` 装的会自动升到这一版，不用做任何事；数据库结构不变，发送、闸门和默认配置都没有变，还在演练模式的升级后仍是演练模式。
+
 ## 0.3.2（未发布）
 
 - **同样的话不翻来覆去地说**：对方连着问，以前会把「暂时不在，回来后会看」隔几分钟就发一遍。现在这类没有内容的回复，同一个会话 6 小时里只发一遍，换个说法也算；别的话一字不差的最多发两遍，不到 10 个字的短答不算。拦下来的存成草稿（拒绝码 `repeat_reply`），通知里写明对方又说了什么，你批准就发。你在会话里说过话就重新算。
@@ -77,6 +85,14 @@
 ---
 
 ## English
+
+### 0.3.3 (unreleased)
+
+- **Fixed: half an emoji in the agent's output crashed the whole round**, and the next round started over, so every round paid for a model run and no other chat was answered. It now counts as one malformed answer for that batch: retry after 10 minutes, and the other chats go on.
+- **Fixed: a crash in the middle of an agent run was never reported to you**: the attempt used to be counted after the agent had finished, so a killed process or a power cut left no trace and the message came back round after round. It is now counted before the agent starts, and when `max_attempts` is used up you are told. What is not a failure (not logged in, out of quota, you stopped it, you replied yourself, the other person changed their mind) is still given back.
+- **Lost connections no longer use up the attempts**: 502, 503, 504, cut streams and connection resets used to count like a malformed answer, so two of them ended it even if the service came back. They are now counted separately: retry after 10, 20 and 40 minutes, and only after 4 in a row is the message given up and you are told. One good run starts the count again.
+
+Installs made with `git clone` upgrade by themselves; nothing to do. The database schema, sending, the gate and the default settings are unchanged, and an install in dry-run mode stays in dry-run mode.
 
 ### 0.3.2 (unreleased)
 
