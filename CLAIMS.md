@@ -193,6 +193,8 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 整个进程崩在工人途中也算一次；次数用完就不再起工人，告诉机主一次 | `test_033_crash.CrashAccounting.test_a_crash_is_counted_and_the_message_is_tried_again`、`test_033_crash.CrashAccounting.test_crashing_every_round_ends_at_the_owner` |
 | 工人给的任何字符串里有半个表情符号，算本批一次格式错误，整轮不崩 | `test_033_surrogate.SurrogateOutput.test_surrogate_in_any_worker_string_is_a_batch_failure` |
 | 502、断流不占失败次数，隔 10、20、40 分钟再试，连着 4 次才放弃并告诉机主；跑成过一次就重新数 | `test_033_transient.TransientRetry.test_a_short_outage_does_not_use_up_the_attempts`、`test_033_transient.TransientRetry.test_four_in_a_row_end_at_the_owner`、`test_033_transient.TransientRetry.test_an_outage_before_the_last_good_run_is_not_counted` |
+| 断线认得出各种说法：单独一个 502、`ECONNRESET`、中文、自带示例代理的报错；请求超时、证书不对、数字碰巧是 502 的不算 | `test_033_transient.Wording.test_outages`、`test_033_transient.Wording.test_ordinary_failures`、`test_033_transient.Wording.test_the_example_agent_with_nothing_listening`、`test_033_transient.TransientRetry.test_other_wordings_do_not_use_up_the_attempts_either` |
+| 对方消息里写了「断线了」「502」，工人把提示词回显到 stderr，也不算断线 | `test_033_transient.TransientRetry.test_what_the_other_person_wrote_is_not_an_outage` |
 | 工人正常退出、只是正文里写了「network error」，不算断线 | `test_033_transient.TransientRetry.test_the_same_words_in_a_normal_exit_are_a_malformed_answer` |
 | 次数用完上报机主 | `test_e2e.Live.test_attempts_exhausted_reports_to_owner` |
 | 解析 Claude Code 的结果信封、Codex 的结果文件、任意命令的最后一个 JSON | `test_worker.ParseTest.test_claude_envelope`、`test_worker.ParseTest.test_codex_reads_out_file`、`test_worker.ParseTest.test_command_takes_last_actions_object`、`test_worker.RealRuntimeShapeTest.test_claude`、`test_worker.RealRuntimeShapeTest.test_codex_reads_last_message_file` |

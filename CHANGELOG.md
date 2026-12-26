@@ -4,7 +4,7 @@
 
 - **修复：代理的输出里带半个表情符号时，整轮崩掉**：下一轮又重来，每轮白起一次模型，别的会话也跟着不回。现在算这批消息的一次格式错误，10 分钟后重试，别的会话照常。
 - **修复：每轮都崩在代理途中时，永远不会告诉你**：以前次数是代理跑完才记的，进程被杀、断电就等于没记，消息一轮轮重来。现在起代理之前先记，用完 `max_attempts` 就告诉你「助手没能处理」。没登录、额度用完、你叫停、你自己回了、对方改口这些不算失败的，照旧还回去。
-- **断线不再用掉失败次数**：502、503、504、断流、连接重置以前和「写得不对」算在一起，断两次就放弃，恢复了也不再试。现在单独数：依次等 10、20、40 分钟再试，连着 4 次都断才放弃并告诉你；中间跑成过一次就重新数。断线、没登录、中途崩掉的那几次也不再算进「对方改口就重写」的 3 次，断线恢复后不会把对方已经说「不用了」的旧回复照发出去。
+- **断线不再用掉失败次数**：502、503、504、断流、连接重置、连不上（`ECONNRESET`、「网络断开」这类说法都认）以前和「写得不对」算在一起，断两次就放弃，恢复了也不再试。现在单独数：依次等 10、20、40 分钟再试，连着 4 次都断才放弃并告诉你；中间跑成过一次就重新数。断线、没登录、中途崩掉的那几次也不再算进「对方改口就重写」的 3 次，断线恢复后不会把对方已经说「不用了」的旧回复照发出去。
 
 用 `git clone` 装的会自动升到这一版，不用做任何事；数据库结构不变，发送、闸门和默认配置都没有变，还在演练模式的升级后仍是演练模式。
 
@@ -90,7 +90,7 @@
 
 - **Fixed: half an emoji in the agent's output crashed the whole round**, and the next round started over, so every round paid for a model run and no other chat was answered. It now counts as one malformed answer for that batch: retry after 10 minutes, and the other chats go on.
 - **Fixed: a crash in the middle of an agent run was never reported to you**: the attempt used to be counted after the agent had finished, so a killed process or a power cut left no trace and the message came back round after round. It is now counted before the agent starts, and when `max_attempts` is used up you are told. What is not a failure (not logged in, out of quota, you stopped it, you replied yourself, the other person changed their mind) is still given back.
-- **Lost connections no longer use up the attempts**: 502, 503, 504, cut streams and connection resets used to count like a malformed answer, so two of them ended it even if the service came back. They are now counted separately: retry after 10, 20 and 40 minutes, and only after 4 in a row is the message given up and you are told. One good run starts the count again. Runs that were cut off, not logged in or crashed also no longer count towards the 3 runs after which it stops waiting for the other person, so a reply they have already called off is not sent once the connection is back.
+- **Lost connections no longer use up the attempts**: 502, 503, 504, cut streams, connection resets and failures to connect (wordings such as `ECONNRESET` included) used to count like a malformed answer, so two of them ended it even if the service came back. They are now counted separately: retry after 10, 20 and 40 minutes, and only after 4 in a row is the message given up and you are told. One good run starts the count again. Runs that were cut off, not logged in or crashed also no longer count towards the 3 runs after which it stops waiting for the other person, so a reply they have already called off is not sent once the connection is back.
 
 Installs made with `git clone` upgrade by themselves; nothing to do. The database schema, sending, the gate and the default settings are unchanged, and an install in dry-run mode stays in dry-run mode.
 

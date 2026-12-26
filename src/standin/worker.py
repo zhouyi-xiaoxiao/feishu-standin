@@ -157,7 +157,7 @@ def run_batch(cfg, db, clock, batch, prompt):
             # 没拿到合法结果时才看是不是不可用，免得模型正文里碰巧写了「429」被误判
             elif reason := runtimes.unavailable_reason(res.stdout, res.stderr):
                 res.outcome, res.error = "unavailable", reason
-            elif res.exit != 0 and (reason := runtimes.transient_reason(res.stdout, res.stderr)):
+            elif res.exit != 0 and (reason := runtimes.transient_reason(res.stdout, res.stderr, prompt)):
                 res.outcome, res.error = "transient", reason
             else:
                 res.outcome, res.error = ("bad_output", "bad_json") if res.exit == 0 else ("error", f"exit_{res.exit}")

@@ -70,17 +70,27 @@ def unavailable_reason(stdout, stderr):
     text = "%s\n%s" % (stdout or "", stderr or "")
     return next((reason for reason, rx in _UNAVAILABLE if rx.search(text)), None)
 
-# 网络或上游暂时中断：和「代理写得不对」分开计次
-_TRANSIENT = [
-    ("http_502", re.compile(r"(?i)(?:\b(?:http|status|api error|error|code)\W{0,3}502\b|\b502\s+bad\s+gateway\b)")),
-    ("http_503", re.compile(r"(?i)(?:\b(?:http|status|api error|error|code)\W{0,3}503\b|\b503\s+service\s+unavailable\b)")),
-    ("http_504", re.compile(r"(?i)(?:\b(?:http|status|api error|error|code)\W{0,3}504\b|\b504\s+gateway\s+timeout\b)")),
-    ("disconnected", re.compile(r"(?i)stream\s+disconnected|connection\s+(?:reset|closed|lost)|network\s+(?:error|unreachable)|broken\s+pipe|bad\s+gateway")),
-]
+# 网络或上游暂时中断：和「代理写得不对」分开计次。答得太慢（request timed out）、证书不对不在内：前者按普通失败算，后者等也等不好
+def _http(code, words):
+    return "http_%d" % code, re.compile(
+        r"(?im)(?<![a-z])(?:http(?:/[\d.]+)?|status|api error|error|code|状态码|错误码?)[^\w\n]{0,3}%d(?!\d)|"
+        r"\b%d (?:%s|server error)\b|^[^\w\n]{0,9}%d[^\w\n]{0,9}$" % (code, code, words, code))
 
-def transient_reason(stdout, stderr):
-    """临时断线的原因；不是就返回 None，按普通失败算。只在工人没正常退出时看，免得模型正文里碰巧写了这些词。"""
-    text = "%s\n%s" % (stdout or "", stderr or "")
+_TRANSIENT = [
+    _http(502, "bad gateway"), _http(503, "service (?:temporarily )?unavailable"), _http(504, "gateway time-?out"),
+    ("disconnected", re.compile(
+        r"(?i)\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETDOWN|ENETUNREACH|EHOSTUNREACH|EPIPE|"
+        r"Connection(?:Reset|Refused|Aborted)Error|BrokenPipeError|RemoteDisconnected|IncompleteRead|gaierror)\b|"
+        r"stream (?:disconnected|closed before)|connection (?:error|reset|closed|lost|aborted|refused|interrupted|timed out)|"
+        r"network (?:is )?(?:error|unreachable|down)|unable to connect to api(?: \(|\.)|error sending request|"
+        r"socket hang up|fetch failed|broken pipe|bad gateway|could not resolve host|"
+        r"断线|断网|断流|掉线|(?:连接|网络)(?:已|被|已被)?(?:断开|中断|重置|关闭|拒绝)|连接超时|网络(?:错误|异常|不可用)"))]
+
+def transient_reason(stdout, stderr, prompt=""):
+    """临时断线的原因；不是就返回 None，按普通失败算。只在工人没正常退出时看，免得模型正文里碰巧写了这些词。
+    prompt 里有的行先去掉：codex 会把整份提示词回显到 stderr，对方消息里的「断线了」不能算。"""
+    said = set(prompt.splitlines())
+    text = "\n".join(ln for ln in ("%s\n%s" % (stdout or "", stderr or "")).splitlines() if ln not in said)
     return next((reason for reason, rx in _TRANSIENT if rx.search(text)), None)
 
 def describe(cfg):
