@@ -13,6 +13,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 CONTEXT_MSGS, MSG_CLIP, PROFILE_CLIP, NOTES_CLIP, OUT_CLIP = 20, 1500, 1500, 800, 1_000_000  # 失控的输出只看末尾
 _SEPS = {c: "\\u%04x" % c for c in (0x85, 0x2028, 0x2029)}  # json.dumps 不转义、str.splitlines 却会断行的字符
 PROMPT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
+PROMPTS = ("core.en.md", "core.zh.md", "frame.json", "p2p.en.md", "p2p.zh.md")  # 会读的全部；update 按它核对文件在不在、变没变
 
 def build_prompt(cfg, batch, context, retry_hint=None):
     """L0 core、L1 p2p、L2 profile_file、L3 notes/<chat_id>.md、退回原因，最后是数据块。

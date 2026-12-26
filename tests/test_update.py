@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from base import StandinTestCase, gone, read_pids
-from standin import __version__, loop, store, update
+from standin import __version__, loop, store, update, worker
 from tickkit import TickCase
 
 FAKE_ENTRY = """#!/usr/bin/env python3
@@ -756,6 +756,8 @@ class RunLoadedMixedFiles(TickCase):
             os.makedirs(os.path.join(self.app, "src", "standin", d))
         self.write("__init__.py", '__version__ = "%s"\n' % __version__)
         self.write("loop.py", "新版\n")
+        for name in os.listdir(worker.PROMPT_DIR):
+            self.write(os.path.join("prompts", name), "提示词\n")
         code_of = getattr(update, "code_of", lambda root: None)
         for name, value in (("ROOT", self.app), ("LOADED", code_of(self.app))):
             p = mock.patch.object(update, name, value, create=True)
@@ -812,11 +814,34 @@ class RunLoadedMixedFiles(TickCase):
     def test_unreadable_prompt_holds_the_round(self):
         """读不出的提示词会被当成空的：宁可停住，也不派一个没有规则的工人。只有机主收到一次通知。"""
         self.aming_says("周五的会改到几点？")
-        os.makedirs(os.path.join(self.app, "src", "standin", "prompts", "core.zh.md"))  # 同名目录，在哪个系统上都打不开
+        path = os.path.join(self.app, "src", "standin", "prompts", "core.zh.md")
+        os.remove(path)
+        os.makedirs(path)  # 同名目录，在哪个系统上都打不开
         self.tick()
         self.assertEqual(update.code_state(), "unreadable")
         self.assertEqual((self.user_sends(), self.agent_calls()), ([], []))
         self.assertEqual(len(self.rows("SELECT 1 FROM notices WHERE key LIKE 'alert:code_unreadable:%'")), 1)
+
+    def test_missing_prompt_holds_even_after_a_restart(self):
+        """少了一份提示词，重启也补不回来：新进程照样停住，不能带着空的规则代回。放回去就接着跑。"""
+        mid = self.aming_says("周五的会改到几点？")
+        os.remove(os.path.join(self.app, "src", "standin", "prompts", "core.zh.md"))
+        for _ in range(2):
+            self.tick()
+            update.LOADED = update.code_of(self.app)
+        self.assertEqual((self.user_sends(), self.agent_calls()), ([], []))
+        self.write(os.path.join("prompts", "core.zh.md"), "提示词\n")
+        update.LOADED = update.code_of(self.app)
+        self.tick()
+        self.assertEqual(len(self.world.replies_to(mid)), 1)
+
+    def test_files_the_program_never_reads_do_not_count(self):
+        """编辑器和系统留下的文件不是程序的一部分：不停、不重启。"""
+        for name in (".editor-cache.json", "core.zh.md~", "notes.md", "._core.zh.md"):
+            self.write(os.path.join("prompts", name), "x\n")
+        for name in (".loop.py", "._loop.py", os.path.join("data", "._holding.txt")):
+            self.write(name, "x\n")
+        self.assertEqual(update.code_state(), "same")
 
     def test_every_file_the_program_ships_is_compared(self):
         """拿真的 src/standin 逐个改：以后加了新的子目录或新的文件类型，忘了算进来，这里就不过。"""
