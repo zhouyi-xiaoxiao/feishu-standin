@@ -33,6 +33,24 @@ class CrashAccounting(TickCase):
         self.tick()
         self.assertEqual(len(self.notices("worker_failed")), 1)
 
+    def test_owner_who_answered_after_the_crashes_is_not_told_it_failed(self):
+        mid = self.aming_says("在吗")
+        self.crash()
+        self.crash()
+        self.world.owner_says(self.aming, "在的")
+        self.tick()
+        self.assertEqual((self.status(mid), self.notices("worker_failed")), ("yielded", []))
+
+    def test_a_new_message_goes_on_after_the_crashed_one_is_given_up(self):
+        old = self.aming_says("在吗")
+        self.crash()
+        self.crash()
+        new = self.aming_says("周五的会改到几点？")
+        self.tick()
+        self.assertEqual((self.status(old), self.status(new), len(self.notices("worker_failed"))), ("failed", "new", 1))
+        self.tick()
+        self.assertEqual(self.status(new), "replied")
+
     def test_what_is_not_a_failure_gives_the_count_back(self):
         self.script({"mode": "exit", "code": 1, "stderr": "Error: Not logged in"}, {"mode": "auto"})
         mid = self.aming_says("在吗")

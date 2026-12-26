@@ -328,20 +328,10 @@ def _run_batch(cfg, db, clock, batch, prompt, cancel):
         return types.SimpleNamespace(outcome="killed", error="stopped", actions=None, counts_attempt=False)
     return worker.run_batch(cfg, db, clock, batch, prompt)
 
-def _recover(db, cfg, now):
-    """上一轮崩在工人途中留下的 running；持着单实例锁，不可能是别人在跑。这一次在起工人前已经记过：次数用完的告诉机主，其余重来。"""
-    rows = db.execute("SELECT m.id, m.chat_id, c.name FROM messages m LEFT JOIN chats c ON c.chat_id = m.chat_id "
-                      "WHERE m.status = 'running' AND m.attempts >= ? ORDER BY m.ts, m.pos, m.id", (cfg.agent.max_attempts,)).fetchall()
-    for chat_id in dict.fromkeys(r["chat_id"] for r in rows):
-        mine = [r for r in rows if r["chat_id"] == chat_id]
-        _fail(db, cfg, now, {"chat_id": chat_id, "chat_name": mine[0]["name"] or chat_id,
-                             "message_ids": [r["id"] for r in mine]}, "处理到一半就中断了")
-    with store.tx(db):
-        db.execute("UPDATE messages SET status = 'new' WHERE status = 'running'")
-
 def _pick(db, cfg, lark, now, say=lambda s: None):
     """同一会话的 new 消息聚成一批；等够了、机主没说过话、没锁、不在退避期才派。派之前现读一次会话拿上下文。"""
-    _recover(db, cfg, now)
+    with store.tx(db):  # 上一轮崩在工人途中留下的 running；持着单实例锁，不可能是别人在跑
+        db.execute("UPDATE messages SET status = 'new' WHERE status = 'running'")
     out = []
     for (chat_id,) in db.execute("SELECT DISTINCT chat_id FROM messages WHERE status = 'new'").fetchall():
         if chat_id not in cfg.reply.allow or outbox.is_locked(db, chat_id):
@@ -359,6 +349,10 @@ def _pick(db, cfg, lark, now, say=lambda s: None):
                  "peer_id": chat["peer_id"] if chat else "", "message_ids": ids, "messages": rows}
         ctx = _context(db, cfg, lark, batch, now, say)
         if ctx is None:
+            continue
+        spent = [r["id"] for r in rows if r["attempts"] >= cfg.agent.max_attempts]
+        if spent:  # 每次都崩在工人途中，次数用完了；机主自己回过的上面已经让路。同批其余的下一轮再派
+            _fail(db, cfg, now, dict(batch, message_ids=spent), "处理到一半就中断了")
             continue
         with store.tx(db):
             # 起工人前先记这一次：工人途中整个进程崩掉，次数也还在
