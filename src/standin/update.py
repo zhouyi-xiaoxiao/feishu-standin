@@ -17,7 +17,8 @@ WRITE_S, TERM_S = 120, 5  # 会写工作区的 git 命令多给点时间：写�
 WHY = {"auto_off": "auto = off", "interval": "还没到检查间隔", "not_git": "程序目录不是 git 检出（下载压缩包装的不会自动升级）",
        "no_git": "找不到 git 命令", "no_origin": "没有 origin 远端", "detached": "不在分支上（游离 HEAD）", "head": "读不出当前提交",
        "dirty": "被跟踪的文件有本地改动", "busy": "有在途的发送或在跑的工人", "fetch": "取标签失败", "merge": "快进失败，已退回原来的提交",
-       "not_descendant": "新标签不是当前提交的后代，只做快进", "clash": "新版本要放的文件和你本地没提交的文件同名，不覆盖"}
+       "not_descendant": "新标签不是当前提交的后代，只做快进", "clash": "新版本要放的文件和你本地没提交的文件同名，不覆盖",
+       "pending": "上次自动升级还没做完，下一轮会接着收拾；要你处理的写在 ./standin status 里"}
 
 def _git(root, *args, timeout=GIT_S):
     """不经 shell、带超时、不弹交互：脱离控制终端（ssh 要口令、问主机指纹时直接失败），超时连子进程（ssh 等）一起杀。
@@ -82,7 +83,9 @@ def run(root, db, cfg, clock, check=False, python=None):
     hold 为真：程序目录停在没过自检（或还没跑成自检）的版本上，或者新旧文件混着，调用方这一轮不派工人、不发送。
     restart 为真：刚从那种状态退回旧版，但这个进程载入的还是退回之前的代码，调用方结束这一轮，下一轮用旧版代码。"""
     now, cur, python = clock.now(), version_of(root), python or sys.executable
-    if not check and store.get_meta(db, "update_pending"):
+    if store.get_meta(db, "update_pending"):
+        if check:  # 只查不动：不收拾，也不记结果，免得盖掉 status 里写的处理办法
+            return {"result": "skipped", "why": "pending", "from": cur, "to": None}
         res = _recover(root, db, cfg, now, python, cur)
         if not store.get_meta(db, "update_pending"):  # 停下来时通知过的，收拾好了说一声；没通知过就什么都不发
             notify.alert(db, now, "update_stuck", False, "上次没做完的自动升级收拾好了，恢复照常运行")

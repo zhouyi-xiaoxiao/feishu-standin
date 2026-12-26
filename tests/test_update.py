@@ -744,6 +744,25 @@ class Commands(UpdateCase):
         self.assertIn("自动升级：已自动升级到 0.3.0", out)
         self.assertEqual(self.db.execute("SELECT count(*) FROM notices").fetchone()[0], 0)  # 升级成功不发通知
 
+    def test_check_only_keeps_the_instructions_while_stuck(self):
+        """升级停住、等人处理文件时跑 update --check：说明上次还没做完；status 里仍写着是哪个文件、怎么处理，什么都不动。"""
+        self.release("0.3.0")
+        with mock.patch.object(update, "ROOT", self.app):
+            with mock.patch.object(update, "_selfcheck", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                self.run_update()  # 换好了文件、还没自检就被停
+            with open(os.path.join(self.app, "standin"), "a", encoding="utf-8", newline="\n") as f:
+                f.write("# 我改的\n")
+            self.cli("update")
+            _, before = self.cli("status")
+            head = self.head()
+            rc, out = self.cli("update", "--check")
+            _, after = self.cli("status")
+        line = lambda text: [x for x in text.splitlines() if x.startswith("自动升级：")]  # noqa: E731
+        self.assertIn("没有动它们：standin", line(before)[0])
+        self.assertEqual((rc, line(after)), (0, line(before)))
+        self.assertIn("上次自动升级还没做完", out)
+        self.assertEqual((self.head(), bool(store.get_meta(self.db, "update_pending"))), (head, True))
+
     def test_selfcheck_reads_db_without_writing_and_refuses_newer_db(self):
         rc, out = self.cli("selfcheck")
         self.assertEqual(rc, 0)
