@@ -103,7 +103,11 @@ class Wording(unittest.TestCase):
                 "Connection lost mid-response", "stream disconnected before completion", "stream closed before response.completed",
                 "error sending request for url (https://api.example.com/)", "socket hang up", "Network is unreachable",
                 "agent_http: 连不上接口（ConnectionResetError）", "agent_http: 连不上接口（gaierror）",
-                "agent_http: 请求失败（RemoteDisconnected）", "断线", "网络断开了", "连接被重置", "连接已中断", "连接超时"),
+                "agent_http: 请求失败（RemoteDisconnected）", "断线", "网络断开了", "连接被重置", "连接已中断", "连接超时",
+                "curl: (7) Failed to connect to api.example.com port 443", "Could not connect to server", "couldn't connect to host",
+                "Cannot connect to host api.example.com:443", "openai.APIConnectionError: Connection error.",
+                "requests.exceptions.ConnectionError: Max retries exceeded", "agent_http: 连不上接口（OSError）",
+                "无法连接到接口", "连接失败", "连接不上", "网络连接失败"),
         }.items():
             for text in texts:
                 self.assertEqual(runtimes.transient_reason("", text), want, text)
@@ -114,8 +118,17 @@ class Wording(unittest.TestCase):
                      '{"type":"result","is_error":true,"duration_ms":502,"num_turns":503,"result":"boom"}', '  "duration_ms": 502,',
                      "ValueError: 502x", "Request timed out", "agent_http: 请求超时（120 秒）",  # 答得太慢，和工人超时一样算普通失败
                      "Unable to connect to API: SSL certificate verification failed",  # 证书不对，等也等不好
-                     "agent_http: 连不上接口（SSLCertVerificationError）", "Killed: 9"):
+                     "agent_http: 连不上接口（SSLCertVerificationError）", "Killed: 9",
+                     "Failed to connect: certificate has expired", "无法连接：证书不受信任"):
             self.assertIsNone(runtimes.transient_reason("", text), text)
+
+    def test_only_the_echoed_prompt_is_left_out(self):
+        """去掉的是整段回显，不是凡是和提示词某一行相同的都去掉：备注里正好有一行 ECONNRESET，真报错照样认。"""
+        prompt = "备注\nECONNRESET\n502\n对方：断线了\n"
+        self.assertIsNone(runtimes.transient_reason("", "user\n" + prompt + "\nERROR: boom", prompt))
+        self.assertIsNone(runtimes.transient_reason("", ("user\n" + prompt + "\nERROR: boom").replace("\n", "\r\n"), prompt))
+        self.assertEqual(runtimes.transient_reason("", "ECONNRESET", prompt), "disconnected")
+        self.assertEqual(runtimes.transient_reason("", "user\n" + prompt + "\n502\n", prompt), "http_502")
 
     def test_the_example_agent_with_nothing_listening(self):
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}

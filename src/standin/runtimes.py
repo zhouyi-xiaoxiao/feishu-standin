@@ -80,17 +80,21 @@ _TRANSIENT = [
     _http(502, "bad gateway"), _http(503, "service (?:temporarily )?unavailable"), _http(504, "gateway time-?out"),
     ("disconnected", re.compile(
         r"(?i)\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETDOWN|ENETUNREACH|EHOSTUNREACH|EPIPE|"
-        r"Connection(?:Reset|Refused|Aborted)Error|BrokenPipeError|RemoteDisconnected|IncompleteRead|gaierror)\b|"
+        r"(?:API)?Connection(?:Reset|Refused|Aborted)?Error|BrokenPipeError|RemoteDisconnected|IncompleteRead|gaierror)\b|"
         r"stream (?:disconnected|closed before)|connection (?:error|reset|closed|lost|aborted|refused|interrupted|timed out)|"
-        r"network (?:is )?(?:error|unreachable|down)|unable to connect to api(?: \(|\.)|error sending request|"
+        r"network (?:is )?(?:error|unreachable|down)|error sending request|"
+        r"(?:failed|unable) to connect|(?:could not|couldn't|cannot|can't) connect|"
         r"socket hang up|fetch failed|broken pipe|bad gateway|could not resolve host|"
-        r"断线|断网|断流|掉线|(?:连接|网络)(?:已|被|已被)?(?:断开|中断|重置|关闭|拒绝)|连接超时|网络(?:错误|异常|不可用)"))]
+        r"断线|断网|断流|掉线|(?:连接|网络)(?:已|被|已被)?(?:断开|中断|重置|关闭|拒绝)|连接(?:超时|失败|不上)|连不上|无法连接|网络(?:错误|异常|不可用)"))]
+_CERT = re.compile(r"(?i)certificate|SSLCert|证书")
 
 def transient_reason(stdout, stderr, prompt=""):
     """临时断线的原因；不是就返回 None，按普通失败算。只在工人没正常退出时看，免得模型正文里碰巧写了这些词。
-    prompt 里有的行先去掉：codex 会把整份提示词回显到 stderr，对方消息里的「断线了」不能算。"""
-    said = set(prompt.splitlines())
-    text = "\n".join(ln for ln in ("%s\n%s" % (stdout or "", stderr or "")).splitlines() if ln not in said)
+    codex 会把整份提示词原样回显到 stderr，先整段去掉：对方消息里的「断线了」不能算。写明是证书问题的行也不看。"""
+    text = "\n".join(("%s\n%s" % (stdout or "", stderr or "")).splitlines())
+    echo = "\n".join(prompt.strip().splitlines())
+    text = text.replace(echo, "") if echo else text
+    text = "\n".join(ln for ln in text.splitlines() if not _CERT.search(ln))
     return next((reason for reason, rx in _TRANSIENT if rx.search(text)), None)
 
 def describe(cfg):
