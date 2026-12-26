@@ -13,7 +13,7 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FIRST_WINDOW_S = 12 * 3600  # disclose = first 时，同一会话多久内不再重复声明
 # 重复的话：和多久以内发过的比；没有内容的只说一遍，别的话一字不差的最多说 REPEAT_MAX 遍，不到 REPEAT_MIN 个字的短答不算
 REPEAT_WINDOW_S, REPEAT_MAX, REPEAT_MIN = 6 * 3600, 2, 10
-# 起草期间对方又说了话就重写，从那条消息进来算起、这个会话起过 REWRITE_RUNS 次工人后不再等；看撤回最多从本批最新一条往前 RECALL_LOOK_S 秒
+# 起草期间对方又说了话就重写，从那条消息进来算起、这个会话的工人写成过 REWRITE_RUNS 次后不再等；看撤回最多从本批最新一条往前 RECALL_LOOK_S 秒
 REWRITE_RUNS, RECALL_LOOK_S = 3, 3600
 # 拒绝码 -> 处置：send 发、draft 存草稿、drop 丢弃记日志、notify 转通知、yield 让路、
 # retry 消息退回下轮重来、redo 带原因让工人重写（次数用完转草稿）、escalate 存草稿并上报机主、
@@ -114,12 +114,12 @@ def _owner(db, cfg, lark, batch, ids, now, approved):
         return "peer_more", "对方又发来新消息，连新消息一起重写"
 
 def _more(db, cfg, batch, ids, later):
-    """对方在这之后又说了话（补充、改口、「不用了」）。起过 REWRITE_RUNS 次工人还在说就不再等：旧的照发，新的下一轮再回。"""
+    """对方在这之后又说了话（补充、改口、「不用了」）。工人写成过 REWRITE_RUNS 次还在说就不再等（断线、没登录的不算）：旧的照发，新的下一轮再回。"""
     known = lambda i: i in batch["message_ids"] or db.execute(  # noqa: E731  本批的，或以前已经处理过的
         "SELECT 1 FROM messages WHERE id = ? AND status != 'new'", (i,)).fetchone()
     first = min((m["created_at"] for m in batch["messages"] if m["id"] in ids), default=0)
     return any(scan.wants_reply(cfg, m) and not known(m["message_id"]) for m in later) and db.execute(
-        "SELECT count(*) FROM runs WHERE chat_id = ? AND started >= ?", (batch["chat_id"], first)).fetchone()[0] < REWRITE_RUNS
+        "SELECT count(*) FROM runs WHERE chat_id = ? AND started >= ? AND outcome = 'ok'", (batch["chat_id"], first)).fetchone()[0] < REWRITE_RUNS
 
 def _repeat(db, cfg, chat_id, text, now):
     """和这个会话最近发出的回复比。机主在那之后（时间只到分钟，同一分钟也算之后）说过话，就重新算。"""

@@ -69,6 +69,20 @@ class Live(During):
             self.assertEqual(len(self.user_sends()), sent)
         self.assertEqual(len(self.agent_calls()), 3)
 
+    def test_lost_connections_do_not_use_up_the_rewrites(self):
+        """断线的那几次什么都没写出来，不能算「已经重写过」：第一次写成时对方说了不用了，照样作废重写。"""
+        self.script(*[{"mode": "exit", "code": 1, "stderr": "API Error: 502 Bad Gateway"}] * 3,
+                    {"mode": "auto", "text": WHERE}, {"mode": "auto", "text": "好，找到就行。"})
+        self.aming_says("合同放哪了？")
+        nothing = lambda: None  # noqa: E731
+        self.while_drafting(nothing, nothing, nothing, lambda: self.aming_says(FOUND))
+        self.tick()
+        for advance in (601, 1201, 2401):
+            self.tick(advance=advance)
+        self.assertEqual((len(self.agent_calls()), self.user_sends()), (4, []))
+        self.tick()
+        self.assertEqual([s["stdin"].split("：", 1)[-1] for s in self.user_sends()], ["好，找到就行。"])
+
     def test_recalled_message_is_not_answered(self):
         self.script({"mode": "auto", "text": WHERE})
         mid = self.aming_says("合同放哪了？")
@@ -180,12 +194,12 @@ class Gate(SendCase):
             self.advance(1800)
             self.world.post(self.aming, "ou_fake_aming", "补充第 %d 点，见正文" % n)
             self.assertEqual(self._check([mid]).code, "peer_more", n)
-            self.db.execute("INSERT INTO runs(chat_id, started) VALUES(?, ?)", (self.aming, self.clock.now()))
+            self.db.execute("INSERT INTO runs(chat_id, started, outcome) VALUES(?, ?, 'ok')", (self.aming, self.clock.now()))
         self.assertTrue(self._check([mid]).ok)
 
     def test_runs_before_this_message_do_not_count(self):
         for _ in range(5):
-            self.db.execute("INSERT INTO runs(chat_id, started) VALUES(?, ?)", (self.aming, self.clock.now() - 60))
+            self.db.execute("INSERT INTO runs(chat_id, started, outcome) VALUES(?, ?, 'ok')", (self.aming, self.clock.now() - 60))
         mid = self.incoming("合同放哪了？")
         self.world.post(self.aming, "ou_fake_aming", FOUND)
         self.assertEqual(self._check([mid]).code, "peer_more")
