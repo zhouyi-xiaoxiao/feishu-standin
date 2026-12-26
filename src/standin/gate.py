@@ -13,7 +13,7 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FIRST_WINDOW_S = 12 * 3600  # disclose = first 时，同一会话多久内不再重复声明
 # 重复的话：和多久以内发过的比；没有内容的只说一遍，别的话一字不差的最多说 REPEAT_MAX 遍，不到 REPEAT_MIN 个字的短答不算
 REPEAT_WINDOW_S, REPEAT_MAX, REPEAT_MIN = 6 * 3600, 2, 10
-# 起草期间对方又说了话就重写，同一条消息起过 REWRITE_RUNS 次工人后不再等；看撤回最多从本批最新一条往前 RECALL_LOOK_S 秒
+# 起草期间对方又说了话就重写，从那条消息进来算起、这个会话起过 REWRITE_RUNS 次工人后不再等；看撤回最多从本批最新一条往前 RECALL_LOOK_S 秒
 REWRITE_RUNS, RECALL_LOOK_S = 3, 3600
 # 拒绝码 -> 处置：send 发、draft 存草稿、drop 丢弃记日志、notify 转通知、yield 让路、
 # retry 消息退回下轮重来、redo 带原因让工人重写（次数用完转草稿）、escalate 存草稿并上报机主、

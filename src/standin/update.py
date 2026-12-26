@@ -52,11 +52,11 @@ def version_of(root):
         return __version__
 
 def code_of(root):
-    """程序目录里那份代码和自带词表的指纹；读不出返回 None。"""
+    """程序目录里那份代码、自带词表和提示词的指纹；读不出返回 None。src/standin 下加了新的子目录要写进来。"""
     h, top = hashlib.sha256(), os.path.join(root, "src", "standin")
     try:
-        for d in (top, os.path.join(top, "data")):
-            for name in sorted(n for n in os.listdir(d) if n.endswith((".py", ".txt"))):
+        for d in (top, os.path.join(top, "data"), os.path.join(top, "prompts")):
+            for name in sorted(n for n in os.listdir(d) if n.endswith((".py", ".txt", ".md", ".json"))):
                 with open(os.path.join(d, name), "rb") as f:
                     h.update(b"%s %s\n" % (name.encode(), hashlib.sha256(f.read()).hexdigest().encode()))
     except OSError:

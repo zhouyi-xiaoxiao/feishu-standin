@@ -4,6 +4,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -751,7 +752,8 @@ class RunLoadedMixedFiles(TickCase):
         super().setUp()
         self.cfg.standin.tick_interval_s = 0
         self.app = os.path.join(self.tmp, "app")
-        os.makedirs(os.path.join(self.app, "src", "standin", "data"))
+        for d in ("data", "prompts"):
+            os.makedirs(os.path.join(self.app, "src", "standin", d))
         self.write("__init__.py", '__version__ = "%s"\n' % __version__)
         self.write("loop.py", "新版\n")
         code_of = getattr(update, "code_of", lambda root: None)
@@ -790,6 +792,52 @@ class RunLoadedMixedFiles(TickCase):
         update.LOADED = update.code_of(self.app)  # 下一轮是新起的进程，载入的就是现在的文件
         self.tick()
         self.assertEqual(len(self.world.replies_to(mid)), 1)
+
+    def changed_prompt(self, name):
+        """提示词一个进程只读一次：升级或别人换了提示词，不能接着用旧的那份派工人、发送。"""
+        mid = self.aming_says("周五的会改到几点？")
+        self.write(os.path.join("prompts", name), "改过的\n")
+        self.tick()
+        self.assertEqual((self.world.send_calls(), self.agent_calls()), ([], []))
+        update.LOADED = update.code_of(self.app)  # 下一轮是新起的进程
+        self.tick()
+        self.assertEqual(len(self.world.replies_to(mid)), 1)
+
+    def test_changed_prompt_text_ends_the_round_too(self):
+        self.changed_prompt("core.zh.md")
+
+    def test_changed_prompt_frame_ends_the_round_too(self):
+        self.changed_prompt("frame.json")
+
+    def test_unreadable_prompt_holds_the_round(self):
+        """读不出的提示词会被当成空的：宁可停住，也不派一个没有规则的工人。只有机主收到一次通知。"""
+        self.aming_says("周五的会改到几点？")
+        os.makedirs(os.path.join(self.app, "src", "standin", "prompts", "core.zh.md"))  # 同名目录，在哪个系统上都打不开
+        self.tick()
+        self.assertEqual(update.code_state(), "unreadable")
+        self.assertEqual((self.user_sends(), self.agent_calls()), ([], []))
+        self.assertEqual(len(self.rows("SELECT 1 FROM notices WHERE key LIKE 'alert:code_unreadable:%'")), 1)
+
+    def test_every_file_the_program_ships_is_compared(self):
+        """拿真的 src/standin 逐个改：以后加了新的子目录或新的文件类型，忘了算进来，这里就不过。"""
+        real, app = os.path.dirname(os.path.abspath(update.__file__)), os.path.join(self.tmp, "real")
+        top = os.path.join(app, "src", "standin")
+        shutil.copytree(real, top, ignore=shutil.ignore_patterns("__pycache__", ".*"))
+        files = [os.path.join(d, n) for d, _, names in os.walk(top) for n in names]
+        self.assertGreater(len(files), 20)
+        before, missed = update.code_of(app), []
+        self.assertIsNotNone(before)
+        for path in files:
+            with open(path, "rb") as f:
+                old = f.read()
+            with open(path, "ab") as f:
+                f.write(b"\n")
+            if update.code_of(app) == before:
+                missed.append(os.path.relpath(path, top))
+            with open(path, "wb") as f:
+                f.write(old)
+        self.assertEqual(missed, [])
+        self.assertEqual(update.code_of(app), before)
 
     def test_no_restart_while_the_upgrade_is_on_hold(self):
         """停住时磁盘上的可能是坏的：换过去连通知都发不出，所以留在现在的进程里，只是不派工人、不发送。"""
