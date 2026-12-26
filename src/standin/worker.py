@@ -95,8 +95,20 @@ def _last_json(text, want):
         i = text.rfind("{", 0, i)
     return None
 
+def _has_surrogate(value):
+    """代理返回的任何字符串字段都必须是合法 Unicode，连未知字段和字典键也检查。"""
+    if isinstance(value, str):
+        return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+    if isinstance(value, dict):
+        return any(_has_surrogate(k) or _has_surrogate(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_has_surrogate(v) for v in value)
+    return False
+
 def validate(obj, batch):
     """返回 (actions, None) 或 (None, 错误码)。一条消息出现在两个动作里也算 bad_json：不知道该听哪个。"""
+    if _has_surrogate(obj):
+        return None, "bad_json"
     if not isinstance(obj, dict) or not isinstance(obj.get("actions"), list):
         return None, "bad_json"
     ids, out, seen = [str(i) for i in batch.get("message_ids") or []], [], []
@@ -145,6 +157,8 @@ def run_batch(cfg, db, clock, batch, prompt):
             # 没拿到合法结果时才看是不是不可用，免得模型正文里碰巧写了「429」被误判
             elif reason := runtimes.unavailable_reason(res.stdout, res.stderr):
                 res.outcome, res.error = "unavailable", reason
+            elif reason := runtimes.transient_reason(res.stdout, res.stderr):
+                res.outcome, res.error = "transient", reason
             else:
                 res.outcome, res.error = ("bad_output", "bad_json") if res.exit == 0 else ("error", f"exit_{res.exit}")
         res.counts_attempt = res.started and res.outcome not in ("unavailable", "killed")
