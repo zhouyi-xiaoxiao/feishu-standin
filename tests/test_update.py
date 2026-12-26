@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from base import StandinTestCase, gone, read_pids
-from standin import loop, store, update
+from standin import __version__, loop, store, update
 from tickkit import TickCase
 
 FAKE_ENTRY = """#!/usr/bin/env python3
@@ -741,6 +741,60 @@ class RunPicksUpNewCode(TickCase):
         with mock.patch.object(update, "version_of", return_value="9.9.9"), mock.patch.object(loop, "tick") as tick:
             rc = loop.run(self.cfg, self.clock, self.lk, out=io.StringIO(), rounds=3, reexec=calls.append)
         self.assertEqual((rc, len(calls), tick.call_count), (0, 1, 0))
+
+
+class RunLoadedMixedFiles(TickCase):
+    """常驻的 run 启动时载入了新旧混着的文件，版本号恰好没变；别处把文件收拾好以后，不能接着用混着的代码派工人、发送。"""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.standin.tick_interval_s = 0
+        self.app = os.path.join(self.tmp, "app")
+        os.makedirs(os.path.join(self.app, "src", "standin", "data"))
+        self.write("__init__.py", '__version__ = "%s"\n' % __version__)
+        self.write("loop.py", "新版\n")
+        code_of = getattr(update, "code_of", lambda root: None)
+        for name, value in (("ROOT", self.app), ("LOADED", code_of(self.app))):
+            p = mock.patch.object(update, name, value, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def write(self, name, text):
+        with open(os.path.join(self.app, "src", "standin", name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def test_run_restarts_after_someone_else_put_the_files_back(self):
+        self.aming_says("周五的会改到几点？")
+        rounds = []
+
+        def auto(*args, **kw):
+            rounds.append(1)
+            if len(rounds) < 3:
+                return {"result": "skipped", "why": "dirty", "hold": True}
+            self.write("loop.py", "旧版\n")  # 两轮之间：用户删了锁，手动跑过 ./standin update 或 git reset，标记也清了
+            return {"result": "skipped", "why": "interval"}
+        calls, out = [], io.StringIO()
+        with mock.patch.object(update, "auto", auto):
+            loop.run(self.cfg, self.clock, self.lk, out=out, rounds=5, reexec=calls.append)
+        self.assertEqual((self.world.send_calls(), self.agent_calls()), ([], []))
+        self.assertEqual((len(rounds), len(calls)), (3, 1))
+        self.assertIn("重新启动", out.getvalue())
+        self.assertNotIn("没有跑完", out.getvalue())
+
+    def test_single_round_ends_when_files_changed_under_it(self):
+        mid = self.aming_says("周五的会改到几点？")
+        self.write(os.path.join("data", "holding.txt"), "改过的词表\n")
+        self.tick()
+        self.assertEqual((self.world.send_calls(), self.agent_calls()), ([], []))
+        update.LOADED = update.code_of(self.app)  # 下一轮是新起的进程，载入的就是现在的文件
+        self.tick()
+        self.assertEqual(len(self.world.replies_to(mid)), 1)
+
+    def test_caches_and_unreadable_files_do_not_cause_restarts(self):
+        self.write("loop.cpython-39.pyc", "缓存")
+        self.assertFalse(update.code_changed())
+        with mock.patch.object(update, "ROOT", os.path.join(self.tmp, "gone")):
+            self.assertFalse(update.code_changed())
 
 
 class Commands(UpdateCase):

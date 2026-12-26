@@ -347,6 +347,7 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 有在途发送、没用完的批准、在跑的工人时不升 | `test_update.Skips.test_busy_with_inflight_send_or_open_approval` |
 | `auto = off`（配置或环境变量）不取标签；间隔没到不取 | `test_update.Auto.test_off_by_config_or_env_never_fetches`、`test_update.Auto.test_auto_runs_then_waits_for_interval` |
 | 只在一轮开头做，升级了这一轮就结束；`run` 在这一轮之后重新执行自己；别处（手动 `update`）换过磁盘上的代码，`run` 下一轮开始前重新执行自己 | `test_update.LoopReexec.test_tick_ends_after_update_and_run_reexecs`、`test_update.RunPicksUpNewCode.test_run_reexecs_when_code_on_disk_changed` |
+| 磁盘上的程序文件和这个进程启动时的不一样了（例如启动时新旧文件混着，后来别处收拾好了），版本号没变也认得出：这一轮不派工人、不发送，`run` 重新执行自己；升级停住时不换 | `test_update.RunLoadedMixedFiles.test_run_restarts_after_someone_else_put_the_files_back`、`test_update.RunLoadedMixedFiles.test_single_round_ends_when_files_changed_under_it`、`test_update.RunLoadedMixedFiles.test_caches_and_unreadable_files_do_not_cause_restarts` |
 
 ## 接任意 OpenAI 兼容接口（examples/agent_http.py）
 

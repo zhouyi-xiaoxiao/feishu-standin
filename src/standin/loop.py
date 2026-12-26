@@ -76,7 +76,8 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec
     if cancel.is_set():
         out.write("收到退出信号，已退出\n")
     elif stats.get("updated") or moved:  # 升级过了：换成新代码重新执行自己，参数照旧
-        out.write("已退回原来的版本，重新启动\n" if stats.get("updated") == "back" else "已自动升级，用新版本重新启动\n")
+        out.write({"back": "已退回原来的版本，重新启动\n", "moved": "程序文件换过了，重新启动\n"}.get(
+            stats.get("updated"), "已自动升级，用新版本重新启动\n"))
         out.flush()
         reexec([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
     return 0
@@ -115,6 +116,8 @@ def _summary(cfg, clock, n, box, stats, took):
         return head + "已停机（STOP），不派工人、不发送；./standin start 恢复"
     if stats.get("held"):
         return head + "%s，不派工人、不发送；处理办法见 ./standin status" % HELD
+    if stats.get("updated"):
+        return head + "程序文件换过了，到此为止，换成现在的文件再跑"
     if "pending" not in stats:
         return head + "没有跑完（退出码 %s，原因见上面）" % box.get("rc")
     return head + "新消息 %d 条，派工人 %d 批，发送 %d 条，草稿 %d 份，待处理 %d 条（%.1f 秒）" % (
@@ -131,8 +134,11 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
     t0, stats, cancel = clock.now(), {} if stats is None else stats, cancel or threading.Event()
     try:
         up = update.auto(db, cfg, clock, say)
-        if up.get("result") == "updated" or up.get("restart"):  # 只在一轮的最开头；这一轮到此为止，下一轮用换好的代码
-            stats["updated"] = "back" if up.get("restart") else True
+        moved = not up.get("hold") and update.code_changed()  # 停住时不换：磁盘上的可能是坏的，换了连通知都发不出去
+        if up.get("result") == "updated" or up.get("restart") or moved:  # 只在一轮的最开头；这一轮到此为止，下一轮用换好的代码
+            stats["updated"] = "back" if up.get("restart") else True if up.get("result") == "updated" else "moved"
+            if stats["updated"] == "moved":
+                say("程序文件和这个进程启动时的不一样了：这一轮不派工人、不发送，下一轮用现在的文件")
             store.set_meta(db, "last_tick", clock.now())
             return 0
         _login_warn(db, cfg, lark, clock)

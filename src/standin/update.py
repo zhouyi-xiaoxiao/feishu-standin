@@ -5,7 +5,7 @@
 git 调用不经 shell、带超时、不弹交互、不跑仓库里的钩子。
 """
 
-import contextlib, json, os, re, shlex, shutil, signal, subprocess, sys
+import contextlib, hashlib, json, os, re, shlex, shutil, signal, subprocess, sys
 
 from . import __version__, notify, outbox, store, worker
 
@@ -50,6 +50,25 @@ def version_of(root):
             return re.search(r'__version__ = "([^"]+)"', f.read()).group(1)
     except (OSError, AttributeError):
         return __version__
+
+def code_of(root):
+    """程序目录里那份代码和自带词表的指纹；读不出返回 None。"""
+    h, top = hashlib.sha256(), os.path.join(root, "src", "standin")
+    try:
+        for d in (top, os.path.join(top, "data")):
+            for name in sorted(n for n in os.listdir(d) if n.endswith((".py", ".txt"))):
+                with open(os.path.join(d, name), "rb") as f:
+                    h.update(b"%s %s\n" % (name.encode(), hashlib.sha256(f.read()).hexdigest().encode()))
+    except OSError:
+        return None
+    return h.hexdigest()
+
+LOADED = code_of(ROOT)  # 这个进程启动时磁盘上的代码，也就是它载入的那份
+
+def code_changed():
+    """磁盘上的代码和这个进程载入的不是同一份：启动时可能正好新旧文件混着，后来别处（手动 update、git reset）收拾好了，版本号不一定看得出来。"""
+    now = code_of(ROOT)
+    return bool(LOADED and now and now != LOADED)
 
 def _ver(s):
     m = TAG_RE.fullmatch(s)
