@@ -71,13 +71,14 @@ def unavailable_reason(stdout, stderr):
     return next((reason for reason, rx in _UNAVAILABLE if rx.search(text)), None)
 
 # 网络或上游暂时中断：和「代理写得不对」分开计次。答得太慢（request timed out）、证书不对不在内：前者按普通失败算，后者等也等不好
-def _http(code, words):
+def _http(code, words, zh):
     return "http_%d" % code, re.compile(
         r"(?im)(?<![a-z])(?:http(?:/[\d.]+)?|status|api error|error|code|状态码|错误码?)[^\w\n]{0,3}%d(?!\d)|"
-        r"\b%d (?:%s|server error)\b|^[^\w\n]{0,9}%d[^\w\n]{0,9}$" % (code, code, words, code))
+        r"\b%d (?:%s|server error)\b|(?<!\d)%d[^\w\n]{0,3}(?:%s)|^[^\w\n]{0,9}%d[^\w\n]{0,9}$" % (code, code, words, code, zh, code))
 
 _TRANSIENT = [
-    _http(502, "bad gateway"), _http(503, "service (?:temporarily )?unavailable"), _http(504, "gateway time-?out"),
+    _http(502, "bad gateway", "网关错误|错误网关"), _http(503, "service (?:temporarily )?unavailable", "服务(?:暂时)?不可用"),
+    _http(504, "gateway time-?out", "网关超时"),
     ("disconnected", re.compile(
         r"(?i)\b(?:ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETDOWN|ENETUNREACH|EHOSTUNREACH|EPIPE|"
         r"(?:API)?Connection(?:Reset|Refused|Aborted)?Error|BrokenPipeError|RemoteDisconnected|IncompleteRead|gaierror)\b|"

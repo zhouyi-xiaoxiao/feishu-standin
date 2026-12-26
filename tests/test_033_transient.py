@@ -92,10 +92,10 @@ class Wording(unittest.TestCase):
     def test_outages(self):
         for want, texts in {
             "http_502": ("502", "\n 502 \n", "HTTP/1.1 502", "HTTP 502", "API Error: 502 <html>", "接口返回HTTP 502", "状态码：502",
-                         "unexpected status 502 Bad Gateway", "502 Server Error: Bad Gateway for url", "502错误\n502"),
-            "http_503": ("503", "status code: 503", "503 Service Temporarily Unavailable",
+                         "unexpected status 502 Bad Gateway", "502 网关错误", "502：错误网关", "502 Server Error: Bad Gateway for url", "502错误\n502"),
+            "http_503": ("503", "status code: 503", "503 服务不可用", "接口报 503，服务暂时不可用", "503 Service Temporarily Unavailable",
                          "exceeded retry limit, last status: 503 Service Unavailable"),
-            "http_504": ("504", "HTTP/2 504", "504 Gateway Time-out"),
+            "http_504": ("504", "HTTP/2 504", "504 网关超时", "504 Gateway Time-out"),
             "disconnected": (
                 "ECONNRESET", "read ECONNRESET", "connect ETIMEDOUT 192.0.2.1:443", "getaddrinfo ENOTFOUND api.example.com",
                 "ConnectionResetError: [Errno 54] Connection reset by peer", "API Error: Connection error.",
