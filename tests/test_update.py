@@ -790,6 +790,16 @@ class RunLoadedMixedFiles(TickCase):
         self.tick()
         self.assertEqual(len(self.world.replies_to(mid)), 1)
 
+    def test_no_restart_while_the_upgrade_is_on_hold(self):
+        """停住时磁盘上的可能是坏的：换过去连通知都发不出，所以留在现在的进程里，只是不派工人、不发送。"""
+        self.aming_says("周五的会改到几点？")
+        self.write("loop.py", "写了一半\n")
+        calls, held = [], lambda *args, **kw: {"result": "skipped", "why": "dirty", "hold": True}
+        with mock.patch.object(update, "auto", held):
+            loop.run(self.cfg, self.clock, self.lk, out=io.StringIO(), rounds=2, reexec=calls.append)
+        self.assertTrue(update.code_changed())
+        self.assertEqual((calls, self.world.send_calls(), self.agent_calls()), ([], [], []))
+
     def test_caches_and_unreadable_files_do_not_cause_restarts(self):
         self.write("loop.cpython-39.pyc", "缓存")
         self.assertFalse(update.code_changed())
