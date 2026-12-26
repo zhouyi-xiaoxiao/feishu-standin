@@ -31,6 +31,7 @@ def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel
         return 0
 
 HELD = "上次自动升级没做完，程序文件不是一个自检过的版本"
+UNREADABLE = "程序目录里有文件读不出来，说不准是不是正在用的这一版"
 
 def _default_reexec(argv):
     if os.name == "nt":
@@ -115,7 +116,8 @@ def _summary(cfg, clock, n, box, stats, took):
     if stats.get("stopped"):
         return head + "已停机（STOP），不派工人、不发送；./standin start 恢复"
     if stats.get("held"):
-        return head + "%s，不派工人、不发送；处理办法见 ./standin status" % HELD
+        return head + "%s，不派工人、不发送；%s" % (
+            stats["held"], "处理办法见 ./standin status" if stats["held"] == HELD else "读得出了自动恢复")
     if stats.get("updated"):
         return head + "程序文件换过了，到此为止，换成现在的文件再跑"
     if "pending" not in stats:
@@ -134,7 +136,8 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
     t0, stats, cancel = clock.now(), {} if stats is None else stats, cancel or threading.Event()
     try:
         up = update.auto(db, cfg, clock, say)
-        moved = not up.get("hold") and update.code_changed()  # 停住时不换：磁盘上的可能是坏的，换了连通知都发不出去
+        code = "same" if up.get("hold") else update.code_state()  # 停住时不换：磁盘上的可能是坏的，换了连通知都发不出去
+        moved, held = code == "moved", HELD if up.get("hold") else UNREADABLE if code == "unreadable" else None
         if up.get("result") == "updated" or up.get("restart") or moved:  # 只在一轮的最开头；这一轮到此为止，下一轮用换好的代码
             stats["updated"] = "back" if up.get("restart") else True if up.get("result") == "updated" else "moved"
             if stats["updated"] == "moved":
@@ -142,10 +145,13 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
             store.set_meta(db, "last_tick", clock.now())
             return 0
         _login_warn(db, cfg, lark, clock)
+        notify.alert(db, clock.now(), "code_unreadable", code == "unreadable",
+                     "%s（%s）。读得出之前不派工人、不发送，看看这个目录的权限和磁盘" % (UNREADABLE, update.ROOT)
+                     if code == "unreadable" else "程序目录里的文件读得出了，继续代回")
         fresh, hold = _commands(db, cfg, lark, clock, say), _no_bot_live(db, cfg, clock, say)
-        if owner.stopped(cfg) or up.get("hold"):  # hold：程序目录停在没过自检的版本上，和停机一样只读口令、发通知
-            stats["stopped" if owner.stopped(cfg) else "held"] = True
-            say("已停机（STOP）：不派工人、不发送" if stats.get("stopped") else "%s：不派工人、不发送" % HELD)
+        if owner.stopped(cfg) or held:  # 程序目录停在没过自检的版本上，或者读不出：和停机一样只读口令、发通知
+            stats["stopped" if owner.stopped(cfg) else "held"] = held or True
+            say("已停机（STOP）：不派工人、不发送" if stats.get("stopped") else "%s：不派工人、不发送" % held)
             notify.flush(db, cfg, lark, clock, store.current_mode(db, cfg))  # 「已停」的回执、升级停住的通知要让机主看到
             store.set_meta(db, "last_tick", clock.now())
             return 0

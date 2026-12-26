@@ -797,14 +797,33 @@ class RunLoadedMixedFiles(TickCase):
         calls, held = [], lambda *args, **kw: {"result": "skipped", "why": "dirty", "hold": True}
         with mock.patch.object(update, "auto", held):
             loop.run(self.cfg, self.clock, self.lk, out=io.StringIO(), rounds=2, reexec=calls.append)
-        self.assertTrue(update.code_changed())
+        self.assertEqual(update.code_state(), "moved")
         self.assertEqual((calls, self.world.send_calls(), self.agent_calls()), ([], [], []))
 
-    def test_caches_and_unreadable_files_do_not_cause_restarts(self):
+    def test_caches_do_not_cause_restarts(self):
         self.write("loop.cpython-39.pyc", "缓存")
-        self.assertFalse(update.code_changed())
+        self.assertEqual(update.code_state(), "same")
+
+    def test_unreadable_files_hold_the_round_and_the_owner_is_told_once(self):
+        """说不准磁盘上是什么：不派工人、不发送，也不重启（换过去可能起不来）；读得出了照常接着跑。"""
+        mid = self.aming_says("周五的会改到几点？")
+        calls, out = [], io.StringIO()
         with mock.patch.object(update, "ROOT", os.path.join(self.tmp, "gone")):
-            self.assertFalse(update.code_changed())
+            loop.run(self.cfg, self.clock, self.lk, out=out, rounds=3, reexec=calls.append)
+        self.assertEqual((calls, self.world.replies_to(mid), self.agent_calls()), ([], [], []))
+        self.assertIn("读不出", out.getvalue())
+        told = [r[0] for r in self.db.execute("SELECT text FROM notices WHERE key LIKE 'alert:code_unreadable:%'")]
+        self.assertEqual(len(told), 1, told)
+        self.tick()
+        self.assertEqual(len(self.world.replies_to(mid)), 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM notices WHERE key LIKE 'alert:code_unreadable:%'").fetchone()[0], 2)  # 恢复了也说一声
+
+    def test_nothing_to_compare_with(self):
+        """启动时就读不出：现在读得出了就换成现在的；一直读不出（程序不在 src/standin 下）没法比，照常跑，不会每轮都停。"""
+        with mock.patch.object(update, "LOADED", None):
+            self.assertEqual(update.code_state(), "moved")
+            with mock.patch.object(update, "ROOT", os.path.join(self.tmp, "gone")):
+                self.assertEqual(update.code_state(), "same")
 
 
 class Commands(UpdateCase):

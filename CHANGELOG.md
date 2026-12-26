@@ -8,13 +8,13 @@
 - **还等着你的事提醒一次**：助手替你说了「回来会看」、把事情转给了你、草稿还没处理，或者没处理成，过 4 小时你还没在那个会话里说过话，就再提醒你一次。只提醒你，不给对方发；只在 8 点到 22 点之间提醒。
 - **修复（自动升级）**：升级停住、等你处理文件时，运行 `./standin update --check` 会把 `./standin status` 里写的处理办法盖成「已是最新」。现在它直接说明上次升级还没做完，处理办法留着。
 - **修复（自动升级）**：新版本要放的文件和本地的同名（包括上次升级只写了一半留下的），以前每次都悄悄跳过，只有看 `status` 才知道。现在每个新版本通知你一次，写明是哪个文件。
-- **修复（`./standin run`）**：启动时程序文件正好新旧混着，停住以后别处把文件收拾好了，它还会接着用混着的代码代回。现在每一轮先核对磁盘上的程序文件和自己启动时的是不是同一份，不是就不派工人、不发送，重新启动自己。你自己改了程序文件，它也会在下一轮重新启动。
+- **修复（`./standin run`）**：启动时程序文件正好新旧混着，停住以后别处把文件收拾好了，它还会接着用混着的代码代回。现在每一轮先核对磁盘上的程序文件和自己启动时的是不是同一份，不是就不派工人、不发送，重新启动自己；程序文件读不出来时也不派工人、不发送，通知你一次，读得出了接着跑。你自己改了程序文件，它也会在下一轮重新启动。
 
 ### 升级时注意
 
 用 `git clone` 装的会自动升到这一版，不用做任何事；数据库结构不变，还在演练模式的升级后仍是演练模式，一条都不发。
 
-默认会多三种通知：对方的 AI 助手带来的内容、还等着你的事的提醒、文件同名升不了。不想要提醒，在 `[owner_aware]` 下设 `remind_after_h = 0`；想改时间就写别的小时数，最多 24。用 notify 或 live 模式的，升级后的第一轮可能收到几条提醒，说的是最近 48 小时里还在等你的会话，每个会话一条。前三条升级后自动生效，没有开关。
+默认会多几种通知：对方的 AI 助手带来的内容、还等着你的事的提醒、文件同名升不了、程序文件读不出来。不想要提醒，在 `[owner_aware]` 下设 `remind_after_h = 0`；想改时间就写别的小时数，最多 24。用 notify 或 live 模式的，升级后的第一轮可能收到几条提醒，说的是最近 48 小时里还在等你的会话，每个会话一条。前三条升级后自动生效，没有开关。
 
 前四条只有自动测试，没有在真实账号上验证过；自动升级的三条另用本地仓库演练过。
 
@@ -86,13 +86,13 @@
 - **One reminder about what is still waiting for you**: if the assistant said you would look later, handed a question to you, left a draft or failed on a message, and you have not said anything in that chat 4 hours later, you are reminded once. Only you are told, nothing is sent to the other person, and only between 8:00 and 22:00.
 - **Fix (automatic upgrade)**: while an upgrade was stuck waiting for you to sort out some files, running `./standin update --check` replaced the instructions in `./standin status` with "already up to date". It now says that the last upgrade is not finished and leaves the instructions in place.
 - **Fix (automatic upgrade)**: when the new version contained a file with the same name as a local one (including a half-written file left by an interrupted upgrade), every upgrade was skipped silently and only `status` said so. You are now told once per new version, with the file names.
-- **Fix (`./standin run`)**: if it started while the program folder held a mix of old and new files, and the files were then put right elsewhere, it went on replying with the mixed code. Each round now first compares the program files on disk with the ones it started with; if they differ, it starts no agent, sends nothing and starts itself again. It also restarts in the next round after you edit the program files yourself.
+- **Fix (`./standin run`)**: if it started while the program folder held a mix of old and new files, and the files were then put right elsewhere, it went on replying with the mixed code. Each round now first compares the program files on disk with the ones it started with; if they differ, it starts no agent, sends nothing and starts itself again. If the files cannot be read, it starts no agent and sends nothing either, tells you once, and carries on when they can be read. It also restarts in the next round after you edit the program files yourself.
 
 #### Upgrade notes
 
 Installs made with `git clone` upgrade by themselves; nothing to do. The database schema is unchanged, and an install in dry-run mode stays in dry-run mode and still sends nothing.
 
-There are three more kinds of notice by default: what another person's AI assistant wrote, the reminder about what is waiting for you, and upgrades skipped because of a matching file name. To turn the reminder off, set `remind_after_h = 0` under `[owner_aware]`, or set another number of hours, up to 24. In notify or live mode, the first round after upgrading may bring a few reminders, one per chat, about messages from the last 48 hours that are still waiting for you. The first three items take effect automatically and have no switch.
+There are a few more kinds of notice by default: what another person's AI assistant wrote, the reminder about what is waiting for you, upgrades skipped because of a matching file name, and program files that cannot be read. To turn the reminder off, set `remind_after_h = 0` under `[owner_aware]`, or set another number of hours, up to 24. In notify or live mode, the first round after upgrading may bring a few reminders, one per chat, about messages from the last 48 hours that are still waiting for you. The first three items take effect automatically and have no switch.
 
 The first four items are covered by automated tests only; they have not been verified on a real account. The three upgrade fixes were also rehearsed with a local repository.
 

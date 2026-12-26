@@ -65,10 +65,13 @@ def code_of(root):
 
 LOADED = code_of(ROOT)  # 这个进程启动时磁盘上的代码，也就是它载入的那份
 
-def code_changed():
-    """磁盘上的代码和这个进程载入的不是同一份：启动时可能正好新旧文件混着，后来别处（手动 update、git reset）收拾好了，版本号不一定看得出来。"""
+def code_state():
+    """拿磁盘上的代码和这个进程载入的比。same：同一份；moved：不是同一份了（启动时可能正好新旧文件混着，后来别处收拾好了，
+    版本号不一定看得出来）；unreadable：启动时读得出、现在读不出。启动时就读不出、现在还是读不出的没法比，当 same。"""
     now = code_of(ROOT)
-    return bool(LOADED and now and now != LOADED)
+    if now is None:
+        return "unreadable" if LOADED else "same"
+    return "same" if now == LOADED else "moved"
 
 def _ver(s):
     m = TAG_RE.fullmatch(s)
