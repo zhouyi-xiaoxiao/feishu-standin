@@ -69,6 +69,17 @@ class Live(During):
             self.assertEqual(len(self.user_sends()), sent)
         self.assertEqual(len(self.agent_calls()), 3)
 
+    def test_malformed_answers_use_up_the_rewrites(self):
+        """写坏、作废、作废、写坏：第三次跑完就不再等，回复照发，不会拖到第四次写坏时跟着算成没处理好。"""
+        bad, good = {"mode": "garbage"}, {"mode": "auto", "text": WHERE}
+        self.script(bad, good, good, bad)
+        mid = self.aming_says("合同放哪了？")
+        more = [lambda n=n: self.aming_says("再补一句，见正文第 %d 点" % n) for n in range(4)]
+        self.while_drafting(*more)
+        for advance in (60, 601, 60, 60):
+            self.tick(advance=advance)
+        self.assertEqual((self.status(mid), len(self.user_sends())), ("replied", 1))
+
     def test_lost_connections_do_not_use_up_the_rewrites(self):
         """断线的那几次什么都没写出来，不能算「已经重写过」：第一次写成时对方说了不用了，照样作废重写。"""
         self.script(*[{"mode": "exit", "code": 1, "stderr": "API Error: 502 Bad Gateway"}] * 3,
@@ -198,6 +209,17 @@ class Gate(SendCase):
             self.assertEqual(self._check([mid]).code, "peer_more", n)
             self.db.execute("INSERT INTO runs(chat_id, started, outcome) VALUES(?, ?, 'ok')", (self.aming, self.clock.now()))
         self.assertTrue(self._check([mid]).ok)
+
+    def test_which_runs_count_towards_the_three(self):
+        """跑完了的都算，写坏的也算；没登录、被停、断线、没起来、中途崩掉（没有结果）的不算。"""
+        mid = self.incoming("合同放哪了？")
+        self.world.post(self.aming, "ou_fake_aming", FOUND)
+        for outcome, counts in (("ok", True), ("bad_output", True), ("error", True), ("timeout", True), ("transient", False),
+                                ("unavailable", False), ("killed", False), ("spawn_failed", False), (None, False)):
+            self.db.execute("DELETE FROM runs")
+            for _ in range(3):
+                self.db.execute("INSERT INTO runs(chat_id, started, outcome) VALUES(?, ?, ?)", (self.aming, self.clock.now(), outcome))
+            self.assertEqual(self._check([mid]).ok, counts, outcome)
 
     def test_runs_before_this_message_do_not_count(self):
         for _ in range(5):
