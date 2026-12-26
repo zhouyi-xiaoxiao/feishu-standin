@@ -67,10 +67,10 @@ LOADED = code_of(ROOT)  # 这个进程启动时磁盘上的代码，也就是它
 
 def code_state():
     """拿磁盘上的代码和这个进程载入的比。same：同一份；moved：不是同一份了（启动时可能正好新旧文件混着，后来别处收拾好了，
-    版本号不一定看得出来）；unreadable：启动时读得出、现在读不出。启动时就读不出、现在还是读不出的没法比，当 same。"""
+    版本号不一定看得出来）；unreadable：现在读不出。程序不在 src/standin 下跑的没法比，当 same。"""
     now = code_of(ROOT)
     if now is None:
-        return "unreadable" if LOADED else "same"
+        return "unreadable" if LOADED or os.path.isdir(os.path.join(ROOT, "src", "standin")) else "same"
     return "same" if now == LOADED else "moved"
 
 def _ver(s):

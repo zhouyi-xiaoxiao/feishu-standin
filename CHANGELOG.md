@@ -14,7 +14,7 @@
 
 用 `git clone` 装的会自动升到这一版，不用做任何事；数据库结构不变，还在演练模式的升级后仍是演练模式，一条都不发。
 
-默认会多几种通知：对方的 AI 助手带来的内容、还等着你的事的提醒、文件同名升不了、程序文件读不出来。不想要提醒，在 `[owner_aware]` 下设 `remind_after_h = 0`；想改时间就写别的小时数，最多 24。用 notify 或 live 模式的，升级后的第一轮可能收到几条提醒，说的是最近 48 小时里还在等你的会话，每个会话一条。前三条升级后自动生效，没有开关。
+默认会多几种通知：对方的 AI 助手带来的内容、还等着你的事的提醒、文件同名升不了、程序文件读不出来。不想要提醒，在 `[owner_aware]` 下设 `remind_after_h = 0`；想改时间就写别的小时数，最多 24。用 notify 或 live 模式的，升级后的第一轮可能收到几条提醒，说的是最近 48 小时里还在等你的会话，每个会话一条。最上面三条（重复的话、对方的 AI 助手、改口和撤回）升级后自动生效，没有开关。
 
 前四条只有自动测试，没有在真实账号上验证过；自动升级的三条另用本地仓库演练过。
 
@@ -92,7 +92,7 @@
 
 Installs made with `git clone` upgrade by themselves; nothing to do. The database schema is unchanged, and an install in dry-run mode stays in dry-run mode and still sends nothing.
 
-There are a few more kinds of notice by default: what another person's AI assistant wrote, the reminder about what is waiting for you, upgrades skipped because of a matching file name, and program files that cannot be read. To turn the reminder off, set `remind_after_h = 0` under `[owner_aware]`, or set another number of hours, up to 24. In notify or live mode, the first round after upgrading may bring a few reminders, one per chat, about messages from the last 48 hours that are still waiting for you. The first three items take effect automatically and have no switch.
+There are a few more kinds of notice by default: what another person's AI assistant wrote, the reminder about what is waiting for you, upgrades skipped because of a matching file name, and program files that cannot be read. To turn the reminder off, set `remind_after_h = 0` under `[owner_aware]`, or set another number of hours, up to 24. In notify or live mode, the first round after upgrading may bring a few reminders, one per chat, about messages from the last 48 hours that are still waiting for you. The first three items above (repeats, other people's AI assistants, changed minds and recalled messages) take effect automatically and have no switch.
 
 The first four items are covered by automated tests only; they have not been verified on a real account. The three upgrade fixes were also rehearsed with a local repository.
 

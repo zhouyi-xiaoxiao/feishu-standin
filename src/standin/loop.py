@@ -146,8 +146,7 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
             return 0
         _login_warn(db, cfg, lark, clock)
         notify.alert(db, clock.now(), "code_unreadable", code == "unreadable",
-                     "%s（%s）。读得出之前不派工人、不发送，看看这个目录的权限和磁盘" % (UNREADABLE, update.ROOT)
-                     if code == "unreadable" else "程序目录里的文件读得出了，继续代回")
+                     UNREADABLE + "。读得出之前不派工人、不发送，看看这个目录的权限和磁盘" if code == "unreadable" else "程序目录里的文件读得出了，继续代回")
         fresh, hold = _commands(db, cfg, lark, clock, say), _no_bot_live(db, cfg, clock, say)
         if owner.stopped(cfg) or held:  # 程序目录停在没过自检的版本上，或者读不出：和停机一样只读口令、发通知
             stats["stopped" if owner.stopped(cfg) else "held"] = held or True

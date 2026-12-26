@@ -814,14 +814,17 @@ class RunLoadedMixedFiles(TickCase):
         self.assertIn("读不出", out.getvalue())
         told = [r[0] for r in self.db.execute("SELECT text FROM notices WHERE key LIKE 'alert:code_unreadable:%'")]
         self.assertEqual(len(told), 1, told)
+        self.assertNotIn(self.tmp, told[0])  # 不把本机路径写进飞书
         self.tick()
         self.assertEqual(len(self.world.replies_to(mid)), 1)
         self.assertEqual(self.db.execute("SELECT count(*) FROM notices WHERE key LIKE 'alert:code_unreadable:%'").fetchone()[0], 2)  # 恢复了也说一声
 
     def test_nothing_to_compare_with(self):
-        """启动时就读不出：现在读得出了就换成现在的；一直读不出（程序不在 src/standin 下）没法比，照常跑，不会每轮都停。"""
+        """启动时就读不出：现在读得出了就换成现在的，还读不出就停住；程序不在 src/standin 下跑的没法比，照常跑，不会每轮都停。"""
         with mock.patch.object(update, "LOADED", None):
             self.assertEqual(update.code_state(), "moved")
+            with mock.patch.object(update, "code_of", lambda root: None):
+                self.assertEqual(update.code_state(), "unreadable")
             with mock.patch.object(update, "ROOT", os.path.join(self.tmp, "gone")):
                 self.assertEqual(update.code_state(), "same")
 
