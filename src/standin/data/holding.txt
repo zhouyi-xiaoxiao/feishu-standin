@@ -1,6 +1,7 @@
 # 「他不在、回来会看」这类没有内容的话。用在三处：自己说过一遍，几个小时里不再说第二遍；对方的 AI 助手只说了这些，就不转告机主；
 # 自己的回复里出现 [later] 里的词，就当作许了以后的事，几个小时后提醒机主一次。前两处要整句都是，第三处出现就算。
 # 比较前先统一写法：转小写，称呼和她、he、she、him、her、his 都写成「他」，「您」写成「你」，空白和标点去掉。
+# 前两处用的时候，「我」和 I 也写成「他」（「告诉我」「让我看」除外），I'm 写成「他 is」。
 # 整句能完全切成下面的词、而且至少有一个 [away] 或 [later] 里的词，才算没有内容；多出一个词表外的字就不算。
 # 所以只收整个的说法，不收单独的「你」「我」「了」「不」「有空」：收了它们，「他看了」「你先看」「他不回来」也会被当成空话。
 # 一行一个，去掉空白后不超过 16 个字符；以 # 开头的行是注释；[节名] 独占一行。
@@ -72,6 +73,9 @@ offline
 out of office
 can't reply
 hasn't seen this
+haven't seen this
+hasn't seen your message
+haven't seen your message
 isn't back yet
 is not back yet
 
@@ -140,6 +144,7 @@ later
 when 他 is back
 when 他's back
 when 他 gets back
+when 他 get back
 when 他 returns
 once 他 is back
 once 他's back
@@ -282,6 +287,7 @@ for now
 just now
 now
 soon
+yet
 shortly
 to you
 reply

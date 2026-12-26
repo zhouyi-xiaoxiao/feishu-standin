@@ -43,8 +43,8 @@ class Live(TickCase):
 
     def test_two_assistants_do_not_ping_pong(self):
         """对方的助手每收到一条就回一条：我们这边一条都不接。"""
-        for _ in range(4):
-            self.aming_says(PEER + "阿明在开会，稍后回复你。")
+        for hello in (PEER, "我是阿明AI助手，", "【自动回复】", "此消息由阿明的AI助手自动发送："):  # 声明有好几种写法
+            self.aming_says(hello + "阿明在开会，稍后回复你。")
             self.tick(advance=300)
         self.assertEqual(self.user_sends(), [])
 
