@@ -470,13 +470,13 @@ def _reply(db, cfg, lark, clock, batch, a, ids, say, cancel):
     did = None
     with store.tx(db):
         if d == "yield":
-            _set(db, ids, now, "yielded")
+            _set(db, ids, now, "yielded", ", attempts = max(0, attempts - 1)")
         elif d == "retry":  # 发送前读不全不是工人的错，把这次的次数还回去
             _set(db, ids, now, "new", ", next_try_at = ?, attempts = max(0, attempts - 1)", (now + BACKOFF_S,))
         elif d == "redo":
             _set(db, ids, now, "new", ", result_note = ?", (v.hint,))
         elif d == "again":
-            _set(db, v.gone, now, "skipped", ", result_note = ?", (v.code,))
+            _set(db, v.gone, now, "skipped", ", attempts = max(0, attempts - 1), result_note = ?", (v.code,))
             _set(db, [i for i in ids if i not in v.gone], now, "new", ", attempts = max(0, attempts - 1)")
         elif d == "notify":
             _set(db, ids, now, "escalated", ", result_note = ?", (v.code,))

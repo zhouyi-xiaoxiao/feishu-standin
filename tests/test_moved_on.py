@@ -90,6 +90,7 @@ class Live(During):
         self.tick()
         self.assertEqual((self.user_sends(), self.drafts()), ([], []))
         self.assertEqual((self.status(mid), self.note(mid)), ("skipped", "recalled"))
+        self.assertEqual(self.attempts(mid), 0)  # 撤回不是工人的错，起工人前记的那次还回去
         self.tick()
         self.assertEqual(len(self.agent_calls()), 1)  # 到此为止，不再起工人
 
@@ -111,6 +112,7 @@ class Live(During):
         self.tick()
         self.tick()
         self.assertEqual((self.user_sends(), self.status(mid), len(self.agent_calls())), ([], "yielded", 1))
+        self.assertEqual(self.attempts(mid), 0)
 
 
 class Notify(During):

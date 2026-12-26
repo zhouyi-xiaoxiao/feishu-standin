@@ -96,7 +96,7 @@ def _last_json(text, want):
     return None
 
 def _has_surrogate(value):
-    """代理返回的任何字符串字段都必须是合法 Unicode，连未知字段和字典键也检查。"""
+    """带 actions 的那个 JSON 里，任何字符串都必须是合法 Unicode，连未知字段和字典键也检查。它前后的闲话不用也不存，不看。"""
     if isinstance(value, str):
         return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
     if isinstance(value, dict):

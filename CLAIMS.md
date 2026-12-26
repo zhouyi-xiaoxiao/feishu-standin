@@ -191,8 +191,8 @@ python3 -m unittest tests.test_e2e.Live.test_reply_once_with_disclosure
 | 模型回复里碰巧写了「429」不算不可用 | `test_worker.RealRuntimeShapeTest.test_claude_reply_mentioning_429_is_not_unavailable` |
 | 起工人前先记次数，没真正起来的还回去 | `test_worker.RunTest.test_spawn_failed_not_started`、`test_033_crash.CrashAccounting.test_what_is_not_a_failure_gives_the_count_back` |
 | 整个进程崩在工人途中也算一次；次数用完就不再起工人，告诉机主一次 | `test_033_crash.CrashAccounting.test_a_crash_is_counted_and_the_message_is_tried_again`、`test_033_crash.CrashAccounting.test_crashing_every_round_ends_at_the_owner` |
-| 工人给的任何字符串里有半个表情符号，算本批一次格式错误，整轮不崩 | `test_033_surrogate.SurrogateOutput.test_surrogate_in_any_worker_string_is_a_batch_failure` |
-| 502、断流不占失败次数，隔 10、20、40 分钟再试，连着 4 次才放弃并告诉机主；跑成过一次就重新数 | `test_033_transient.TransientRetry.test_a_short_outage_does_not_use_up_the_attempts`、`test_033_transient.TransientRetry.test_four_in_a_row_end_at_the_owner`、`test_033_transient.TransientRetry.test_an_outage_before_the_last_good_run_is_not_counted` |
+| 工人给的动作（带 `actions` 的那个 JSON）里任何字符串有半个表情符号，算本批一次格式错误，整轮不崩；前面的闲话里有，不影响 | `test_033_surrogate.SurrogateOutput.test_surrogate_in_any_worker_string_is_a_batch_failure`、`test_worker.ParseTest.test_half_an_emoji_before_the_actions_does_not_matter` |
+| 502、503、504、断流不占失败次数，隔 10、20、40 分钟再试，连着 4 次才放弃并告诉机主；跑成过一次就重新数 | `test_033_transient.TransientRetry.test_a_short_outage_does_not_use_up_the_attempts`、`test_033_transient.TransientRetry.test_four_in_a_row_end_at_the_owner`、`test_033_transient.TransientRetry.test_an_outage_before_the_last_good_run_is_not_counted` |
 | 断线认得出各种说法：单独一个 502、`ECONNRESET`、中文、自带示例代理的报错；请求超时、证书不对、数字碰巧是 502 的不算 | `test_033_transient.Wording.test_outages`、`test_033_transient.Wording.test_ordinary_failures`、`test_033_transient.Wording.test_the_example_agent_with_nothing_listening`、`test_033_transient.TransientRetry.test_other_wordings_do_not_use_up_the_attempts_either` |
 | 对方消息里写了「断线了」「502」，工人把提示词回显到 stderr，也不算断线 | `test_033_transient.TransientRetry.test_what_the_other_person_wrote_is_not_an_outage` |
 | 工人正常退出、只是正文里写了「network error」，不算断线 | `test_033_transient.TransientRetry.test_the_same_words_in_a_normal_exit_are_a_malformed_answer` |
