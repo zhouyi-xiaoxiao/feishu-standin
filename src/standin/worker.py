@@ -131,7 +131,7 @@ def _s(v):
     return v if isinstance(v, str) else ("" if v is None else json.dumps(v, ensure_ascii=False))
 
 def run_batch(cfg, db, clock, batch, prompt):
-    """起一次工人并等它结束。返回 WorkerResult；counts_attempt = 起来了且不是不可用或停机，loop 据此加 attempts。"""
+    """起一次工人并等它结束。返回 WorkerResult；counts_attempt = 起来了，且不是不可用、停机或临时断线；不算的由 loop 把预记的次数还回去。"""
     conn = db
     try:
         db.execute("SELECT 1")
@@ -157,11 +157,11 @@ def run_batch(cfg, db, clock, batch, prompt):
             # 没拿到合法结果时才看是不是不可用，免得模型正文里碰巧写了「429」被误判
             elif reason := runtimes.unavailable_reason(res.stdout, res.stderr):
                 res.outcome, res.error = "unavailable", reason
-            elif reason := runtimes.transient_reason(res.stdout, res.stderr):
+            elif res.exit != 0 and (reason := runtimes.transient_reason(res.stdout, res.stderr)):
                 res.outcome, res.error = "transient", reason
             else:
                 res.outcome, res.error = ("bad_output", "bad_json") if res.exit == 0 else ("error", f"exit_{res.exit}")
-        res.counts_attempt = res.started and res.outcome not in ("unavailable", "killed")
+        res.counts_attempt = res.started and res.outcome not in ("unavailable", "killed", "transient")
         res.stderr_head, now = store.redact(res.stderr, 4096), clock.now()
         with store.tx(conn):  # 停机时 terminate_running 已经把 outcome 记成 killed，下面不覆盖
             conn.execute("UPDATE runs SET outcome = COALESCE(outcome, ?), ended = ?, exit = ?, duration = ?, "

@@ -12,6 +12,7 @@ from . import __version__, clock as clockmod, config, doctor, gate, notify, outb
 from .lark import Lark
 
 BACKOFF_S, RUNTIME_DOWN_S, CONTEXT_N, ERRORS_ALERT = 600, 1800, 20, 3  # ERRORS_ALERT：run 连续出错几轮提醒机主
+TRANSIENT_MAX = 4  # 502、断流这类临时故障连着几次就不再试；每次等的时间翻倍
 MOVED_ALERT = 5  # 程序文件连着几轮都在变就提醒机主
 
 def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel=None):
@@ -327,10 +328,20 @@ def _run_batch(cfg, db, clock, batch, prompt, cancel):
         return types.SimpleNamespace(outcome="killed", error="stopped", actions=None, counts_attempt=False)
     return worker.run_batch(cfg, db, clock, batch, prompt)
 
+def _recover(db, cfg, now):
+    """上一轮崩在工人途中留下的 running；持着单实例锁，不可能是别人在跑。这一次在起工人前已经记过：次数用完的告诉机主，其余重来。"""
+    rows = db.execute("SELECT m.id, m.chat_id, c.name FROM messages m LEFT JOIN chats c ON c.chat_id = m.chat_id "
+                      "WHERE m.status = 'running' AND m.attempts >= ? ORDER BY m.ts, m.pos, m.id", (cfg.agent.max_attempts,)).fetchall()
+    for chat_id in dict.fromkeys(r["chat_id"] for r in rows):
+        mine = [r for r in rows if r["chat_id"] == chat_id]
+        _fail(db, cfg, now, {"chat_id": chat_id, "chat_name": mine[0]["name"] or chat_id,
+                             "message_ids": [r["id"] for r in mine]}, "处理到一半就中断了")
+    with store.tx(db):
+        db.execute("UPDATE messages SET status = 'new' WHERE status = 'running'")
+
 def _pick(db, cfg, lark, now, say=lambda s: None):
     """同一会话的 new 消息聚成一批；等够了、机主没说过话、没锁、不在退避期才派。派之前现读一次会话拿上下文。"""
-    with store.tx(db):  # 上一轮崩在工人途中留下的 running；持着单实例锁，不可能是别人在跑
-        db.execute("UPDATE messages SET status = 'new' WHERE status = 'running'")
+    _recover(db, cfg, now)
     out = []
     for (chat_id,) in db.execute("SELECT DISTINCT chat_id FROM messages WHERE status = 'new'").fetchall():
         if chat_id not in cfg.reply.allow or outbox.is_locked(db, chat_id):
@@ -350,7 +361,8 @@ def _pick(db, cfg, lark, now, say=lambda s: None):
         if ctx is None:
             continue
         with store.tx(db):
-            _set(db, ids, now, "running")
+            # 起工人前先记这一次：工人途中整个进程崩掉，次数也还在
+            _set(db, ids, now, "running", ", attempts = attempts + 1")
         for r in (r for r in rows if r["kind"] != "text"):
             notify.enqueue(db, now, "attachment", "attachment:" + r["id"], "%s 发了附件或图片，助手看不到内容" % batch["chat_name"])
         hint = next((r["result_note"] for r in rows if r["result_note"]), None)
@@ -376,8 +388,9 @@ def _context(db, cfg, lark, batch, now, say):
 def _settle(db, cfg, lark, clock, batch, r, say, cancel):
     now, ids = clock.now(), batch["message_ids"]
     with store.tx(db):
-        if r.counts_attempt:
-            db.execute("UPDATE messages SET attempts = attempts + 1 WHERE id IN (%s)" % outbox._q(len(ids)), ids)
+        if not r.counts_attempt:
+            # 起工人前已经先记过：没登录、额度用完、停机、断线、没真正起来的，还回去
+            db.execute("UPDATE messages SET attempts = max(0, attempts - 1) WHERE id IN (%s)" % outbox._q(len(ids)), ids)
         if r.outcome == "unavailable":
             store.set_meta(db, "runtime_unavailable_until", now + RUNTIME_DOWN_S)
             store.set_meta(db, "runtime_unavailable_reason", r.error)
@@ -390,16 +403,23 @@ def _settle(db, cfg, lark, clock, batch, r, say, cancel):
         if r.outcome == "ok":
             notify.alert(db, now, "runtime_unavailable", False, "代理运行时恢复了")
         if r.outcome != "ok" or not _act(db, cfg, lark, clock, batch, r.actions, say, cancel):
-            _fail(db, cfg, now, batch, r.error or r.outcome)
+            _fail(db, cfg, now, batch, r.error or r.outcome, _dropped(db, batch) if r.outcome == "transient" else 0)
 
-def _fail(db, cfg, now, batch, why):
-    """本批失败：次数没用完就退避 10 分钟，用完了标 failed 并告诉机主。"""
+def _dropped(db, batch):
+    """这个会话的工人连着断线几次了：从本批第一条进来以后、上一次跑成以后算起。从运行记录里数，不另存。"""
+    first = min(m["created_at"] for m in batch["messages"])
+    return db.execute("SELECT count(*) FROM runs WHERE chat_id = ? AND outcome = 'transient' AND started >= ? AND id > "
+                      "(SELECT COALESCE(max(id), 0) FROM runs WHERE chat_id = ? AND outcome = 'ok')",
+                      (batch["chat_id"], first, batch["chat_id"])).fetchone()[0]
+
+def _fail(db, cfg, now, batch, why, dropped=0):
+    """本批失败：次数没用完就退避 10 分钟，用完了标 failed 并告诉机主。dropped 是连着断线的次数，另有上限，每次等的时间翻倍。"""
     ids = batch["message_ids"]
     rows = db.execute("SELECT id, attempts FROM messages WHERE status IN ('running', 'new') AND id IN (%s)"
                       % outbox._q(len(ids)), ids).fetchall()
-    used = [x["id"] for x in rows if x["attempts"] >= cfg.agent.max_attempts]
+    used = [x["id"] for x in rows if (dropped >= TRANSIENT_MAX if dropped else x["attempts"] >= cfg.agent.max_attempts)]
     with store.tx(db):
-        _set(db, [x["id"] for x in rows if x["id"] not in used], now, "new", ", next_try_at = ?", (now + BACKOFF_S,))
+        _set(db, [x["id"] for x in rows if x["id"] not in used], now, "new", ", next_try_at = ?", (now + BACKOFF_S * 2 ** max(0, dropped - 1),))
         _set(db, used, now, "failed", ", result_note = ?", (why,))
     if used:
         notify.enqueue(db, now, "worker_failed", "worker_failed:%s" % used[0],

@@ -70,6 +70,19 @@ def unavailable_reason(stdout, stderr):
     text = "%s\n%s" % (stdout or "", stderr or "")
     return next((reason for reason, rx in _UNAVAILABLE if rx.search(text)), None)
 
+# 网络或上游暂时中断：和「代理写得不对」分开计次
+_TRANSIENT = [
+    ("http_502", re.compile(r"(?i)(?:\b(?:http|status|api error|error|code)\W{0,3}502\b|\b502\s+bad\s+gateway\b)")),
+    ("http_503", re.compile(r"(?i)(?:\b(?:http|status|api error|error|code)\W{0,3}503\b|\b503\s+service\s+unavailable\b)")),
+    ("http_504", re.compile(r"(?i)(?:\b(?:http|status|api error|error|code)\W{0,3}504\b|\b504\s+gateway\s+timeout\b)")),
+    ("disconnected", re.compile(r"(?i)stream\s+disconnected|connection\s+(?:reset|closed|lost)|network\s+(?:error|unreachable)|broken\s+pipe|bad\s+gateway")),
+]
+
+def transient_reason(stdout, stderr):
+    """临时断线的原因；不是就返回 None，按普通失败算。只在工人没正常退出时看，免得模型正文里碰巧写了这些词。"""
+    text = "%s\n%s" % (stdout or "", stderr or "")
+    return next((reason for reason, rx in _TRANSIENT if rx.search(text)), None)
+
 def describe(cfg):
     """doctor 用：实际会执行的命令行。工作目录写成 <workdir>，codex 的结果文件写成 <tmp>/last.txt。"""
     return shlex.join(build(cfg, "<workdir>", "<tmp>/last.txt").argv)
