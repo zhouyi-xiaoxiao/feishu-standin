@@ -29,6 +29,7 @@ SCHEMA = {
         "disclose_text": ("str", "", None), "max_chars": ("int", "800", (20, 4000)),
         "per_chat_per_hour": ("int", "3", (1, 60)), "per_hour_total": ("int", "20", (1, 600)),
         "send_hours": ("hours", "", None), "deny_patterns": ("regexes", "", None), "commit_guard": ("bool", "on", None),
+        "fact_guard": ("bool", "on", None),
         "skip_words_file": ("path", "", None), "notify_each_send": ("bool", "on", None),
         "others_interval_s": ("int", "300", (0, 3600)),
     },

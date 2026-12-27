@@ -21,14 +21,12 @@ def build_prompt(cfg, batch, context, retry_hint=None):
     t = json.loads(_static("frame.json"))[cfg.standin.language]
     owner = cfg.owner.name or t["nobody"]
     parts = [_static("%s.%s.md" % (n, cfg.standin.language)) for n in ("core", "p2p")]
-    profile = _read(cfg.agent.profile_file, PROFILE_CLIP) if cfg.agent.profile_file else ""
-    chat = batch.get("chat_id") or ""  # 来自飞书，拼路径前只放行安全字符，防止跳出 notes 目录
-    notes = _read(os.path.join(cfg.notes_dir, chat + ".md"), NOTES_CLIP) if re.fullmatch(r"[\w-]+", chat) else ""
+    profile, notes = _own_files(cfg, batch)
     parts += [t[k] + "\n" + v for k, v in (("profile", profile), ("notes", notes)) if v.strip()]
     parts += [t["retry"].replace("{hint}", str(retry_hint)[:300])] if retry_hint else []
     head = "\n\n".join(p.strip() for p in parts).replace("{owner}", owner)  # 数据块里别人写的「{owner}」不替换
     ids = [str(i) for i in batch.get("message_ids") or [_mid(m) for m in batch.get("messages", [])]]
-    ctx = [(w, m) for w, m in (_who(cfg, x) for x in context or []) if _mid(m) not in ids][-CONTEXT_MSGS:]
+    ctx = _recent(cfg, ids, context)
     ctx = [_line(cfg, m, t, owner, w) for w, m in ctx]
     new = [_line(cfg, m, t, owner, "peer") for m in batch.get("messages", [])]
     # 分隔符随机，消息里伪造不出标记；万一撞上就换一个
@@ -38,6 +36,21 @@ def build_prompt(cfg, batch, context, retry_hint=None):
         .replace("{batch}", mark["batch"]).replace("{owner}", owner)
     lines = [head, "", intro, mark["data"], mark["ctx"]] + ctx + [mark["batch"]] + new + [mark["end"]]
     return "\n".join(lines + [t["todo"].replace("{ids}", ", ".join(ids)), ""])
+
+def _own_files(cfg, batch):
+    """机主自己写的两份：profile_file 和这个会话的备注。"""
+    chat = batch.get("chat_id") or ""  # 来自飞书，拼路径前只放行安全字符，防止跳出 notes 目录
+    return (_read(cfg.agent.profile_file, PROFILE_CLIP) if cfg.agent.profile_file else "",
+            _read(os.path.join(cfg.notes_dir, chat + ".md"), NOTES_CLIP) if re.fullmatch(r"[\w-]+", chat) else "")
+
+def _recent(cfg, ids, context):
+    return [(w, m) for w, m in (_who(cfg, x) for x in context or []) if _mid(m) not in ids][-CONTEXT_MSGS:]
+
+def owner_words(cfg, batch, context):
+    """机主自己说过、写过的话，和提示词里给工人看的同一份：最近聊天里他说的、profile、备注。闸门拿它当依据；对方说的、助手说的不算。"""
+    said = [str((m.get("text") if "sender_id" in m or "ts" in m else lark.message_text(m)) or "")[:MSG_CLIP]
+            for who, m in _recent(cfg, [str(i) for i in batch.get("message_ids") or []], context) if who == "owner"]
+    return [t for t in said + list(_own_files(cfg, batch)) if t.strip()]
 
 @functools.lru_cache(maxsize=None)  # 包里自带的提示词文件，一个进程只读一次
 def _static(name):

@@ -363,6 +363,7 @@ def _pick(db, cfg, lark, now, say=lambda s: None):
         for r in (r for r in rows if r["kind"] != "text"):
             notify.enqueue(db, now, "attachment", "attachment:" + r["id"], "%s 发了附件或图片，助手看不到内容" % batch["chat_name"])
         hint = next((r["result_note"] for r in rows if r["result_note"]), None)
+        batch["grounds"] = worker.owner_words(cfg, batch, ctx)
         out.append((batch, worker.build_prompt(cfg, batch, ctx, hint)))
     return out
 
@@ -495,6 +496,8 @@ def _reply(db, cfg, lark, clock, batch, a, ids, say, cancel):
                                              notify.approve_hint(cfg, did))
         if v.code == "repeat_reply":  # 这次对方什么都没收到：说清他又说了什么
             what = "%s又发来「%s」，助手想回的话刚说过，没有再发。%s" % (batch["chat_name"], _said(batch, ids), what)
+        elif v.code in [code for code, _ in gate.BASELESS.values()]:
+            what = "%s发来「%s」，助手想回的话%s，没有发。%s" % (batch["chat_name"], _said(batch, ids), v.hint, what)
         notify.enqueue(db, now, "escalate" if d == "escalate" else "draft", "draft:%d" % did, what)
     return True
 
