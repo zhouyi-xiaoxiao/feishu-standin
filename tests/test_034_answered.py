@@ -89,6 +89,26 @@ class Notify(Answered):
                 self.assertEqual(self._same_minute(code)[-1], "dropped")
                 self.db.execute("DELETE FROM drafts")
 
+    def test_owner_speaks_between_the_last_look_and_the_draft(self):
+        """正文起草好、闸门刚看过会话，小周这时说了话，草稿随后才入库：早一瞬间就是让路、没有草稿，所以下一轮作废，不挂着。"""
+        self.advance(-self.clock.now() % 60)
+        self.aming_says("周五的会改到几点？")
+        real = gate.check
+
+        def check(*a, **kw):
+            v = real(*a, **kw)
+            self.world.owner_says(self.aming, "改到三点")
+            return v
+        with mock.patch.object(gate, "check", check):
+            self.tick(advance=0)
+        self.assertEqual([(d["state"], d["reason_code"]) for d in self.drafts()], [("open", "not_live")])
+        self.tick()
+        self.assertEqual(self.states(), ["dropped"])
+        self.aming_says("那地点呢？")  # 之后新来的照样有新草稿，不受影响
+        self.tick(advance=5)
+        self.tick(advance=5)
+        self.assertEqual(self.states(), ["dropped", "open"])
+
     def test_other_chats_are_left_alone(self):
         ahong = self.world.add_p2p(AHONG, "阿红")
         self.cfg = self.write_config(reply__allow="%s %s" % (self.aming, ahong), owner_aware__wait_for_owner_s="0")

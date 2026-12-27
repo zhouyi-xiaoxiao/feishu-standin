@@ -225,13 +225,13 @@ def yield_pending(db, chat_id, now):
     return db.execute("UPDATE messages SET status = 'yielded', updated_at = ? WHERE chat_id = ? AND status = 'new' AND "
                       + ANSWERED, (now, chat_id)).rowcount
 
-# 这些拒绝码在闸门里都排在现读会话之后：写成草稿之前刚看过，机主还没说话
+# 这些拒绝码在闸门里都排在现读会话之后：正文起草好以后刚看过，机主还没说话。他正好在看过之后、存草稿之前说的，也算在正文之后
 LOOKED = ("repeat_reply", "claim_done", "owner_status", "wrong_name", "not_live", "missing_scope")
 
 def drop_answered(db):
     """机主自己回过的：同一个会话里更早的、还挂着等批的草稿作废，返回作废了几份。只动这样的草稿：它答的每一条都排在机主最后一次发言之前，
-    而且是在他说话之前写成的。消息的先后按顺序号比，缺顺序号时同一分钟里的分不清，不动。机主说话的时间只到分钟：同一分钟里写成的草稿，
-    只有 LOOKED 那几种确定在他说话之前，别的不动。有批准票据等着执行的留给票据那条路。"""
+    而且正文是在他说话之前起草好的。消息的先后按顺序号比，缺顺序号时同一分钟里的分不清，不动。机主说话的时间只到分钟：同一分钟里存下的草稿，
+    只有 LOOKED 那几种确定起草在他说话之前，别的不动。有批准票据等着执行的留给票据那条路。"""
     n = 0
     with store.tx(db):
         for d in db.execute("SELECT d.*, o.last_ts, o.last_pos FROM drafts d JOIN owner_activity o ON o.chat_id = d.chat_id WHERE d.state = "
