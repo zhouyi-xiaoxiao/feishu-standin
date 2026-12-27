@@ -1,13 +1,13 @@
 """发送闸门：一条工人动作能不能发，逐项检查，返回放行或拒绝码。
 
-管：会话、白名单、来源消息、锁、机主让路、对方改口或撤回、正文规则、承诺兜底、重复的话、没有依据的话、发送时段、频率、模式、发送权限、身份声明，
+管：会话、白名单、来源消息、锁、机主让路、对方改口或撤回、正文规则、承诺兜底、重复的话、没有依据的话、叫错人、发送时段、频率、模式、发送权限、身份声明，
 任何一项读不全都算不过（fail closed）。
 不管：真正的发送和记账（outbox）、草稿和通知的落库（loop 按 disposition 处理）。
 """
 
 import os, re, unicodedata
 
-from standin import clock as clockmod, facts, lark as larkmod, outbox, owner, phrases, scan, store
+from standin import clock as clockmod, facts, lark as larkmod, names, outbox, owner, phrases, scan, store
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FIRST_WINDOW_S = 12 * 3600  # disclose = first 时，同一会话多久内不再重复声明
@@ -27,7 +27,7 @@ DISPOSITION = {
     "text_control": "redo",
     "outside_hours": "draft", "rate_limited": "draft", "approval_invalid": "drop", "missing_scope": "draft",
     "repeat_reply": "draft", "recalled": "again", "peer_more": "again", "claim_done": "draft",
-    "owner_status": "draft",
+    "owner_status": "draft", "wrong_name": "redo",
 }
 # 没有依据的话：facts 认出的种类 -> (拒绝码, 说明)
 BASELESS = {
@@ -60,6 +60,7 @@ def check(db, cfg, lark, clock, batch, action, mode, approved=False, stop=False)
           or _owner(db, cfg, lark, batch, ids, now, approved)  # 放在最后（模式之前），离真正发送最近
           or not approved and _repeat(db, cfg, chat_id, body, now)  # 只查库；机主已经回过的先让路，不存成草稿去打扰他
           or not approved and cfg.reply.fact_guard and BASELESS.get(facts.unfounded(body, cfg.owner.name, batch.get("grounds") or ()))
+          or not approved and _name(db, cfg, batch, body)
           or not (mode == "notify" and approved) and _live(db, cfg, lark, mode, now)
           or _scopes(db, cfg, lark, now))  # 只有真要发时才核发送权限
     return Verdict(False, no[0], no[1], final, DISPOSITION[no[0]], *no[2:]) if no else Verdict(True, None, "", final, "send")
@@ -141,6 +142,15 @@ def _repeat(db, cfg, chat_id, text, now):
     same = store.normalize_text(text)
     if phrases.length(same) >= REPEAT_MIN and sum(store.normalize_text(t) == same for t in old) >= REPEAT_MAX:
         return "repeat_reply", "同一句话已经说过 %d 遍" % REPEAT_MAX
+
+def _name(db, cfg, batch, text):
+    """开头喊的是白名单里别的联系人。对方的名字从会话资料里拿，拿不到就不查。"""
+    known = {r["chat_id"]: r["name"] for r in db.execute("SELECT chat_id, name FROM chats WHERE kind = 'p2p'") if r["name"]}
+    peer = known.pop(batch["chat_id"], "")
+    said = [m["text"] for m in batch["messages"]] + list(batch.get("heard") or ())
+    hit = peer and names.called(text, [peer] + [m.get("sender_name") for m in batch["messages"]],
+                                [n for c, n in known.items() if c in cfg.reply.allow], said)
+    return hit and ("wrong_name", "开头叫错人了：这个会话里的对方是%s，不是%s" % (peer, hit))
 
 def _scopes(db, cfg, lark, now):
     """缺发送权限就拒发并说清缺哪项、怎么补。"""

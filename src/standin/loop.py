@@ -363,7 +363,7 @@ def _pick(db, cfg, lark, now, say=lambda s: None):
         for r in (r for r in rows if r["kind"] != "text"):
             notify.enqueue(db, now, "attachment", "attachment:" + r["id"], "%s 发了附件或图片，助手看不到内容" % batch["chat_name"])
         hint = next((r["result_note"] for r in rows if r["result_note"]), None)
-        batch["grounds"] = worker.owner_words(cfg, batch, ctx)
+        batch["grounds"], batch["heard"] = worker.owner_words(cfg, batch, ctx), worker.heard(cfg, batch, ctx)
         out.append((batch, worker.build_prompt(cfg, batch, ctx, hint)))
     return out
 

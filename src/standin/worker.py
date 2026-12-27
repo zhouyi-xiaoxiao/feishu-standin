@@ -48,9 +48,12 @@ def _recent(cfg, ids, context):
 
 def owner_words(cfg, batch, context):
     """机主自己说过、写过的话，和提示词里给工人看的同一份：最近聊天里他说的、profile、备注。闸门拿它当依据；对方说的、助手说的不算。"""
-    said = [str((m.get("text") if "sender_id" in m or "ts" in m else lark.message_text(m)) or "")[:MSG_CLIP]
-            for who, m in _recent(cfg, [str(i) for i in batch.get("message_ids") or []], context) if who == "owner"]
-    return [t for t in said + list(_own_files(cfg, batch)) if t.strip()]
+    return [t for t in heard(cfg, batch, context, ("owner",)) + list(_own_files(cfg, batch)) if t.strip()]
+
+def heard(cfg, batch, context, whose=("peer", "owner")):
+    """最近聊天里对方和机主说过的话，只要正文。"""
+    return [str((m.get("text") if "sender_id" in m or "ts" in m else lark.message_text(m)) or "")[:MSG_CLIP]
+            for who, m in _recent(cfg, [str(i) for i in batch.get("message_ids") or []], context) if who in whose]
 
 @functools.lru_cache(maxsize=None)  # 包里自带的提示词文件，一个进程只读一次
 def _static(name):
