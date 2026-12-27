@@ -57,7 +57,7 @@ def check(db, cfg, lark, clock, batch, action, mode, approved=False, stop=False)
           or cfg.reply.send_hours and not clockmod.in_span(cfg.reply.send_hours, now, cfg.standin.timezone)
           and ("outside_hours", "不在发送时段内")
           or _rate(db, cfg, chat_id, now)
-          or _owner(db, cfg, lark, batch, ids, now, approved)  # 放在最后（模式之前），离真正发送最近
+          or _owner(db, cfg, lark, batch, ids, now, approved)  # 离真正发送最近；排在它后面的拒绝码要记进 owner.LOOKED
           or not approved and _repeat(db, cfg, chat_id, body, now)  # 只查库；机主已经回过的先让路，不存成草稿去打扰他
           or not approved and cfg.reply.fact_guard and BASELESS.get(facts.unfounded(body, cfg.owner.name, batch.get("grounds") or ()))
           or not approved and _name(db, cfg, batch, body)

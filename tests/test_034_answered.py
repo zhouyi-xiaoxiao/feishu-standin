@@ -8,7 +8,8 @@ import io
 from unittest import mock
 
 from tickkit import TickCase
-from standin import cli, outbox, owner, store
+from sendkit import SendCase
+from standin import cli, gate, outbox, owner, store
 
 AHONG = "ou_fake_ahong"
 
@@ -63,6 +64,30 @@ class Notify(Answered):
         self.db.execute("UPDATE drafts SET created_at = ?", (self.clock.now(),))
         self.tick()
         self.assertEqual(self.states(), ["open"])
+
+    def _same_minute(self, code, **cfg):
+        """小周说完话 20 秒后（同一分钟）才写成、答的是更早那条消息的草稿。飞书给的发言时间只到分钟。"""
+        self.advance(-self.clock.now() % 60)
+        self.aming_says("周五的会改到几点？")
+        self.tick()
+        self.advance(-self.clock.now() % 60)
+        self.world.owner_says(self.aming, "改到三点")
+        self.db.execute("UPDATE drafts SET created_at = ?, reason_code = ?", (self.clock.now() + 20, code))
+        self.tick()
+        return self.states()
+
+    def test_same_minute_is_kept_when_nothing_shows_which_came_first(self):
+        for code in ("outside_hours", "text_secret", "rate_limited", "needs_owner"):  # 闸门还没现读会话就拒了
+            with self.subTest(code):
+                self.assertEqual(self._same_minute(code)[-1], "open")
+                self.db.execute("DELETE FROM drafts")
+
+    def test_same_minute_goes_when_the_gate_had_just_seen_no_answer(self):
+        """这几种草稿写成之前，闸门刚现读过会话、小周还没说话：他那句一定在后面。"""
+        for code in owner.LOOKED:
+            with self.subTest(code):
+                self.assertEqual(self._same_minute(code)[-1], "dropped")
+                self.db.execute("DELETE FROM drafts")
 
     def test_other_chats_are_left_alone(self):
         ahong = self.world.add_p2p(AHONG, "阿红")
@@ -175,3 +200,28 @@ class DryRun(Answered):
 if __name__ == "__main__":
     import unittest
     unittest.main()
+
+
+class Looked(SendCase):
+    """owner.LOOKED 里的拒绝码都排在现读会话之后：小周回过的，一定先让路，写不出这样的草稿。"""
+
+    def test_owner_reply_comes_before_every_one_of_them(self):
+        ahong = self.world.add_p2p(AHONG, "阿红")
+        self.add_chat(ahong, "阿红")
+        away = "小周暂时不在，回来后会看。"
+        self.cfg = self.write_config(reply__allow=self.aming + " " + ahong, reply__per_chat_per_hour="60")
+        first = self.incoming("在吗")
+        outbox.deliver(self.db, self.cfg, self.lk, self.clock, self.aming, first, [], away)
+        self.advance(300)
+        texts = {"repeat_reply": (away, "live"), "claim_done": ("报价单已经发给你了。", "live"), "owner_status": ("小周在路上。", "live"),
+                 "wrong_name": ("阿红，小周晚点回你。", "live"), "not_live": ("接口文档在公共盘的接口目录里，看第三节。", "notify")}
+        self.assertEqual(set(texts) | {"missing_scope"}, set(owner.LOOKED))
+        for code, (text, mode) in texts.items():
+            with self.subTest(code):
+                mid = self.incoming("报价单呢")
+                ask = lambda: gate.check(self.db, self.cfg, self.lk, self.clock, self.batch([mid]), self.action(mid, text), mode).code  # noqa: E731
+                self.assertEqual(ask(), code)
+                self.owner_says("我来处理")
+                self.assertEqual(ask(), "owner_replied")
+                self.db.execute("DELETE FROM owner_activity")
+                self.advance(120)
