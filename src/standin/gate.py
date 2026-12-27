@@ -27,10 +27,12 @@ DISPOSITION = {
     "text_control": "redo",
     "outside_hours": "draft", "rate_limited": "draft", "approval_invalid": "drop", "missing_scope": "draft",
     "repeat_reply": "draft", "recalled": "again", "peer_more": "again", "claim_done": "draft",
+    "owner_status": "draft",
 }
 # 没有依据的话：facts 认出的种类 -> (拒绝码, 说明)
 BASELESS = {
     "done": ("claim_done", "像是在说事情已经办完了、发过了，可没看到你说过，你核对了再发"),
+    "status": ("owner_status", "说了你在做什么、在哪，可没看到你说过，你看过再发"),
 }
 
 class Verdict:
