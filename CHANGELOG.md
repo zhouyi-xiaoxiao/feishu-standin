@@ -1,5 +1,21 @@
 # 更新记录 / Changelog
 
+## 0.3.4（未发布）
+
+- **没有依据就说「已经办完了、上线了、发给你了」的回复，不再直接发**：存成草稿（拒绝码 `claim_done`），通知里写明对方说了什么，你批准就发。你在最近的聊天、`profile_file` 或这个会话的备注里说过同类的事，就照常发；对方说的、助手自己说的不算依据。
+- **不再替你编近况**：「在睡觉」「在路上」「在开会」这类话，你没说过就存成草稿（拒绝码 `owner_status`），同样等你批准。「暂时不在」「在忙」「下午三点回来」照常发。
+- **开头叫错人**：在阿明的会话里开头喊「阿红，……」，退回去重写，还不对就存草稿（拒绝码 `wrong_name`）。只认白名单里的联系人，而且聊天里没人提过这个名字时才算。
+- **你自己回过以后，更早的草稿自动作废**：以前草稿一直挂着等你批。现在只作废排在你那句话之前的，之后新来的消息和别的会话的草稿不动；分不清先后的留着。演练模式不作废。
+- **转给你的事都带建议或原话**：以前助手没给建议时，通知里「建议：」后面是空的。现在写明「助手没有给建议」，附上对方的原话，不为这个多跑一次代理。
+
+前两条靠词表和句式，会漏也会误拦。拿 216 句由没看过规则的一方写的例句测：不该拦的 120 句里误拦 2 句，该拦的 96 句里漏掉 25 句（约四分之一）。例句在 `tests/fact_cases`，都是编的，不是真实聊天。
+
+### 升级时注意
+
+用 `git clone` 装的会自动升到这一版，不用做任何事；数据库结构不变，还在演练模式的升级后仍是演练模式。用 live 模式的，升级后草稿会比以前多。助手从 `knowledge_dir` 里查到「某事已完成」再照着说，也会存成草稿，因为程序看不到它查了什么。不想要前两条，在 `[reply]` 下设 `fact_guard = off`。要退回 0.3.3 的，先把配置里 `fact_guard` 这一行删掉（用 0.3.4 新装的，配置里默认就有），旧版不认识这个键，会报错不跑。
+
+五条都只有自动测试，没有在真实账号上验证过。
+
 ## 0.3.3（未发布）
 
 - **修复：代理的输出里带半个表情符号时，整轮崩掉**：下一轮又重来，每轮白起一次模型，别的会话也跟着不回。现在算这批消息的一次格式错误，10 分钟后重试，别的会话照常。
@@ -85,6 +101,22 @@
 ---
 
 ## English
+
+### 0.3.4 (unreleased)
+
+- **Replies that say something is done, released or sent without a basis no longer go straight out**: they become drafts (refusal code `claim_done`), the notice says what the other person wrote, and you can approve them. If you said something of the same kind in the recent chat, in `profile_file` or in the notes for that chat, the reply is sent as usual. What the other person or the assistant said is no basis.
+- **No more made-up whereabouts**: "he's asleep", "he's on his way" or "he's in a meeting" becomes a draft (refusal code `owner_status`) unless you said so. "He's away for now", "he's busy" and "he'll be back at three" are sent as usual.
+- **Wrong name at the start**: a reply in Aming's chat that opens with "Ahong, ..." is sent back to be rewritten, and becomes a draft if it is still wrong (refusal code `wrong_name`). Only contacts on the allowlist are recognized, and only when nobody in the chat has mentioned the name.
+- **Earlier drafts are dropped once you have answered yourself**: they used to stay open. Only drafts for messages that came before what you said are dropped; newer messages and other chats are not touched, and a draft is kept when the order cannot be told. Nothing is dropped in dry-run mode.
+- **Everything handed to you comes with a suggestion or the original words**: when the assistant gave no suggestion, the notice used to end in an empty "suggestion:". It now says so and quotes the other person, without running the agent again.
+
+The first two go by word lists and sentence patterns; they miss things and hold back some good replies. On 216 sentences written by someone who had not seen the rules, 2 of the 120 good ones were held back and 25 of the 96 bad ones (about a quarter) got through. The sentences are in `tests/fact_cases`; they are invented, not taken from real chats.
+
+#### Upgrade notes
+
+Installs made with `git clone` upgrade by themselves; nothing to do. The database schema is unchanged, and an install in dry-run mode stays in dry-run mode. In live mode, expect more drafts than before. A reply saying something is done because the assistant found it in `knowledge_dir` also becomes a draft, since the program cannot see what it looked up. To turn the first two off, set `fact_guard = off` under `[reply]`. Before going back to 0.3.3, delete the `fact_guard` line from your configuration (a new 0.3.4 install has it by default): the older version does not know that key and refuses to run.
+
+All five are covered by automated tests only; they have not been verified on a real account.
 
 ### 0.3.3 (unreleased)
 
