@@ -174,6 +174,8 @@ Details: section 13 of [docs/HOW-IT-WORKS.zh.md](docs/HOW-IT-WORKS.zh.md) (Chine
 ./standin mode live        # 3. allowlisted chats get real replies
 ```
 
+In Windows PowerShell or CMD the same three commands work with `./standin` replaced by `.\standin.cmd`, for example `.\standin.cmd mode live`. The default dry-run mode sends nothing; real sending starts only after you run `mode live` (or approve drafts one by one in notify mode).
+
 - Step 2: `approve` only records an approval ticket (bound to the draft text, expires in 24 hours). The next tick sends it, and every other gate check still applies. **In notify mode an approved draft is still sent to the other person as you.** `approve` is refused in dry-run mode. Drafts cannot be edited; if you want different words, reply yourself in Feishu.
 - Step 3: switching to live checks each of the following and refuses if any fails: the allowlist is not empty; the most recent `doctor` run is less than 24 hours old and has no ✘; a usable refresh token is visible; the send scopes are granted (it also refuses if the `auth check` output cannot be understood). Without a bot it also needs a command group that passes the check, and otherwise refuses and tells you how to create one. Writing `mode = live` in the config file does not count; only this command's record does.
 - Where notices go: with a bot, bot messages; without a bot, the command group, or local notifications if there is none (see "Run it on a timer" above).

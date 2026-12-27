@@ -174,6 +174,8 @@ lark-cli --profile standin auth login --scope "im:message:readonly im:chat:read 
 ./standin mode live        # 3. 白名单私聊真的代回
 ```
 
+Windows 的 PowerShell 或 CMD 里同样是这三条，把 `./standin` 换成 `.\standin.cmd`，例如 `.\standin.cmd mode live`。默认的演练模式不会发任何消息，要真发必须由你运行 `mode live`（或在 notify 模式下逐条 `approve`）。
+
 - 第 2 步：`approve` 只记一张批准票据（绑定草稿正文、24 小时过期），下一轮 tick 才发，闸门的其余检查照做。**notify 模式下批准的草稿也是以你本人身份发给对方。** 演练模式下 `approve` 会被拒。草稿正文不能改：想改就自己在飞书里回。
 - 第 3 步：切到 live 前逐项检查，缺一项就拒绝：白名单不为空；最近一次 `doctor` 在 24 小时内，而且没有 ✘；看得到可用的 refresh token；有发送权限（`auth check` 的输出看不懂、确认不了时也拒绝）。免机器人时还要有核对通过的口令群，没有就拒绝，并告诉你怎么建。配置文件里写 `mode = live` 不算数，只认这条命令留下的记录。
 - 通知发到哪：带机器人时是机器人私信；免机器人时是口令群，没配口令群走本机通知（见上面「常驻」）。
