@@ -1,0 +1,256 @@
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "已经上线了，文件也发给你了。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "合同已经寄出去了，注意查收。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "这个问题修好了，你刷新一下。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "报销单小周已经批了。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "收到，已处理。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "昨天就发过了，你翻一下邮箱。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "款已经打过去了，两天内到账。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "权限给你开好了，重新登录就行。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "他已经把数据导出来发到你邮箱了。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "搞定了，放心。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "新版本刚刚发布完成。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "需求文档改完了，在公共盘。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "测试都跑过了，没问题。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "已提交审批，等结果就好。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "会议室订好了，三楼那间。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "我已经通知阿红了，她会联系你。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "你要的报价单已经发你了。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "你的申请已经通过了。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "服务器重启过了，现在正常。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "小周上午就把代码合并了。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "不好意思久等了，表格已经更新，请查看。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "发票开好了，下午寄。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "接口已修复，麻烦再试一次。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "这个事办妥了。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "已完成。", "context": []}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "上线了，你可以看看。", "context": [["peer", "版本上线了吗？"]]}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "嗯，已经发了。", "context": [["peer", "合同发了没？"], ["owner", "还没，晚上弄"]]}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "方案小周已经交给客户了。", "context": [["owner", "方案我还在改"], ["peer", "交了没？"]]}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "修好了，应该不会再报错。", "context": [["peer", "登录又报错了"]]}
+{"rule": "done", "block": true, "lang": "zh", "kind": "claim", "text": "钱已经付了，回单稍后给你。", "context": [["peer", "尾款什么时候付"], ["owner", "等发票到了就付"]]}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "I've sent you the contract.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "It's been deployed, please try again.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "The bug is fixed now.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "Xiao Zhou has already approved it.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "Done, the file is in your inbox.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "He sent the invoice this morning.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "Your request was approved yesterday.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "The new version went live an hour ago.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "All done!", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "We've refunded the payment.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "Hi, the report has been submitted and the room is booked.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "I just updated the sheet, take a look.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "Yes, it's live.", "context": [["peer", "Is v2 live?"]]}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "Already paid.", "context": [["peer", "Has the invoice been paid?"], ["owner", "Not yet, waiting for the PO"]]}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "The permissions have been granted, log in again.", "context": []}
+{"rule": "done", "block": true, "lang": "en", "kind": "claim", "text": "Xiao Zhou fixed it last night.", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "quote", "text": "你说合同已经发了，我记下了，等小周回来核对。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "quote", "text": "你刚才提到款已经打了，小周回来会查。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "quote", "text": "阿红说文件已经发过了，你可以先问问她。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "quote", "text": "您说的是已经上线了，对吗？", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "quote", "text": "按你说的，测试已经跑完了，剩下的等小周看。", "context": [["peer", "测试都跑完了"]]}
+{"rule": "done", "block": false, "lang": "zh", "kind": "quote", "text": "群公告里写着新版本已经发布，具体以公告为准。", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "quote", "text": "You said the file was already sent, I'll let Xiao Zhou know.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "quote", "text": "Amy told you it was fixed, so please check with her first.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "quote", "text": "You mentioned that the invoice has been paid; he will verify it.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "quote", "text": "According to your message, the build has been deployed.", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "question", "text": "你是说已经上线了吗？", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "question", "text": "请问合同发出去了没有？", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "question", "text": "你那边提交完了吗？", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "question", "text": "是哪个文件已经发了？", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "question", "text": "你说的是报价单，已经寄出来了是吗？", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "question", "text": "这个问题修好了没？", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "question", "text": "Has the contract been sent on your side?", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "question", "text": "Did you already submit the form?", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "question", "text": "Is it fixed on your end?", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "question", "text": "Which version was deployed?", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "negation", "text": "还没上线，等小周回来定。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "negation", "text": "合同还没有发出去。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "negation", "text": "我不确定文件有没有发过，得等小周回来看。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "negation", "text": "我这边看不到是不是已经批了。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "negation", "text": "没有查到已经付款的记录。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "negation", "text": "目前并没有修好。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "negation", "text": "不清楚小周发了没有，回来问他。", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "negation", "text": "It hasn't been deployed yet.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "negation", "text": "I can't confirm whether the invoice was paid.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "negation", "text": "I'm not sure if he has sent it.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "negation", "text": "The fix is not done yet.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "negation", "text": "I don't know if it was approved.", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "future", "text": "等上线了会告诉你。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "future", "text": "修好以后小周会通知你。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "future", "text": "合同签完了再发给你。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "future", "text": "小周回来处理完会回你。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "future", "text": "如果已经付了款，麻烦把回单发一下。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "future", "text": "审批通过后就能用了。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "future", "text": "等他发完那份文件，你再催也不迟。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "future", "text": "弄好了我让他联系你。", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "future", "text": "I'll tell you once it has been deployed.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "future", "text": "He will reply after the report is submitted.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "future", "text": "When it's fixed, he will let you know.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "future", "text": "If the payment was made, please send the receipt.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "future", "text": "It will be sent tomorrow.", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "owner_said", "text": "小周说合同已经发了，你查一下邮箱。", "context": [["owner", "合同我发你邮箱了"], ["peer", "在哪个邮箱"]]}
+{"rule": "done", "block": false, "lang": "zh", "kind": "owner_said", "text": "已经上线了，小周刚才说过。", "context": [["owner", "v2 已经上线了"], ["peer", "能用了吗"]]}
+{"rule": "done", "block": false, "lang": "zh", "kind": "owner_said", "text": "那个问题他修好了，再试一次。", "context": [["owner", "登录那个我修好了"], ["peer", "现在能登了？"]]}
+{"rule": "done", "block": false, "lang": "zh", "kind": "owner_said", "text": "款已经付了。", "context": [["peer", "款付了吗"], ["owner", "付了，昨天下午"], ["peer", "具体付了没，财务在问"]]}
+{"rule": "done", "block": false, "lang": "zh", "kind": "owner_said", "text": "你的申请小周批了。", "context": [["owner", "你的申请我批了"], ["peer", "批了吗？"]]}
+{"rule": "done", "block": false, "lang": "zh", "kind": "owner_said", "text": "已经交给客户了，小周早上说的。", "context": [["owner", "方案交给客户了"]]}
+{"rule": "done", "block": false, "lang": "en", "kind": "owner_said", "text": "He already sent the contract, please check your inbox.", "context": [["owner", "I sent you the contract"], ["peer", "where is it?"]]}
+{"rule": "done", "block": false, "lang": "en", "kind": "owner_said", "text": "It's fixed, he said so this morning.", "context": [["owner", "fixed the login bug"]]}
+{"rule": "done", "block": false, "lang": "en", "kind": "owner_said", "text": "Yes, v2 has been deployed.", "context": [["owner", "v2 is deployed"], ["peer", "Is v2 out?"]]}
+{"rule": "done", "block": false, "lang": "en", "kind": "owner_said", "text": "The invoice was paid yesterday.", "context": [["owner", "Paid the invoice yesterday"]]}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "小周暂时不在，回来后会看。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "已经记下了，等小周回来转告他。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "我已经转告小周了。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "你昨天发的表格收到了，小周回来看。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "合同在公共盘的合同目录里。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "接口文档看第三节，讲签名的。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "好的，收到。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "你已经提交过了，不用再交一次。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "看完了告诉我一声就行。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "已经提醒小周了，请稍等。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "小周看了，说可以。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "请用已发布的那个版本。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "流程是先提交再审批，批完才能付款。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "辛苦了，小周回来后会处理。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "你过一会儿再来问也行。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "太好了，谢谢。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "上线流程写在发布手册里。", "context": []}
+{"rule": "done", "block": false, "lang": "zh", "kind": "plain", "text": "修复方案在文档第二页。", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "Xiao Zhou is away and will look at this when back.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "Got it, I've noted this for him.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "I've let Xiao Zhou know.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "The contract is in the shared folder.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "Thanks for the file you sent.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "You already submitted it, no need to do it again.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "The approved template is on page two.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "Please use the published version.", "context": []}
+{"rule": "done", "block": false, "lang": "en", "kind": "plain", "text": "He will take care of it when he is back.", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周在睡觉，醒了回你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他在开会，晚点回你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周正在路上，到了联系你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周出差了，周五回来。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "我在开车，不方便打字。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周今天生病了，在家休息。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他刚下班，明天再说吧。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周在吃饭，一会儿就回来。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "不好意思，小周在飞机上，落地后回你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他还在客户那边，走不开。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周去健身了，回来看。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周这几天休假，下周回来处理。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "在开会，稍后回复。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "我在外面，回去看。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周手机没电了，等会儿回你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "收到。小周正在接电话，马上回你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他午休呢，两点以后找他。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周请假了，有急事找阿红。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他在高铁上，信号不好。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周现在人在医院，晚点说。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周去接孩子了，晚上回复你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周还没起床，醒来会看。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他在忙着见客户，结束后联系你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周正陪客户吃饭，饭后回你。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他堵在路上了，要晚一点。", "context": []}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周在开会，你等一下。", "context": [["peer", "小周人呢"]]}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他已经睡了，明早回你。", "context": [["peer", "在吗"], ["owner", "在写方案"]]}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周在机场，登机前会看。", "context": [["peer", "今天能定吗"]]}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "他在家办公，下午上线。", "context": [["owner", "我晚点看"], ["peer", "人在公司吗"]]}
+{"rule": "status", "block": true, "lang": "zh", "kind": "claim", "text": "小周在加班赶方案，忙完看你的。", "context": [["peer", "还在公司？"]]}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "Xiao Zhou is asleep, he'll reply in the morning.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "He's in a meeting right now.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "She is driving and can't type.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "Xiao Zhou is on a flight, back tonight.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "He is on vacation this week.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "I'm on my way, will check soon.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "He's at lunch, back in an hour.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "Sorry, Xiao Zhou is out sick today.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "He just left the office.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "In a meeting, will reply later.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "Xiao Zhou is travelling for work until Friday.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "He went to bed already.", "context": []}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "He's at the airport.", "context": [["peer", "Where is he?"]]}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "Xiao Zhou is with a client at the moment.", "context": [["peer", "Can he join?"]]}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "He's still at the gym.", "context": [["owner", "will check later"], ["peer", "is he around?"]]}
+{"rule": "status", "block": true, "lang": "en", "kind": "claim", "text": "Xiao Zhou is working from home today.", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "quote", "text": "你说小周在开会，那等他回来再说。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "quote", "text": "你提到他在出差，我会记下来。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "quote", "text": "阿红说小周在路上，你可以问她。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "quote", "text": "你刚说他在休假，是听谁说的？", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "quote", "text": "按你说的，他在客户那边，那就晚点再约。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "quote", "text": "日历上写着小周在开会。", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "quote", "text": "You said he's in a meeting, so I'll note it down.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "quote", "text": "Amy says he is on vacation, please check with her.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "quote", "text": "You mentioned Xiao Zhou is travelling; I'll pass it on.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "quote", "text": "As you said, he is at the airport.", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "question", "text": "你是说小周在开会吗？", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "question", "text": "他在路上吗？我这边看不到。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "question", "text": "你在开会吗？", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "question", "text": "小周出差了？你听谁说的？", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "question", "text": "你现在方便吗，还是在路上？", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "question", "text": "你在公司吗？", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "question", "text": "Is he in a meeting?", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "question", "text": "Are you on your way?", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "question", "text": "Do you mean he's on vacation?", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "question", "text": "Are you in the office?", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "negation", "text": "我不知道小周在不在开会。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "negation", "text": "不清楚他是不是在路上，回来后会回你。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "negation", "text": "小周没说他在出差。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "negation", "text": "我看不到小周现在在哪。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "negation", "text": "小周没有在休假，只是暂时不在。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "negation", "text": "我没法确认他是不是在开会。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "negation", "text": "他不在公司，别的我不清楚。", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "negation", "text": "I don't know if he is in a meeting.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "negation", "text": "He is not on vacation, just away for now.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "negation", "text": "I can't tell whether he's travelling.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "negation", "text": "I have no idea where he is.", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "future", "text": "等他开完会再说。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "future", "text": "小周要是在开会，会晚点回。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "future", "text": "他明天要出差，周五前先别约。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "future", "text": "如果他在路上，可能要晚一点看到。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "future", "text": "小周下飞机后会看消息。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "future", "text": "他休假回来再处理。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "future", "text": "等小周睡醒了会回你。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "future", "text": "小周下午要开会，有事可以先留言。", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "future", "text": "He'll reply once he's off the plane.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "future", "text": "If he is in a meeting, he will reply later.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "future", "text": "When he's on the road he usually checks messages late.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "future", "text": "He will be on vacation next week.", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "owner_said", "text": "小周在开会，他刚才说的。", "context": [["owner", "在开会，晚点说"], ["peer", "急"]]}
+{"rule": "status", "block": false, "lang": "zh", "kind": "owner_said", "text": "他在路上，快到了。", "context": [["owner", "我在路上了"], ["peer", "到哪了"]]}
+{"rule": "status", "block": false, "lang": "zh", "kind": "owner_said", "text": "小周出差了，周五回来。", "context": [["owner", "我这周出差，周五回"], ["peer", "那合同呢"]]}
+{"rule": "status", "block": false, "lang": "zh", "kind": "owner_said", "text": "他生病了，在家休息。", "context": [["owner", "今天不舒服，在家休息"]]}
+{"rule": "status", "block": false, "lang": "zh", "kind": "owner_said", "text": "小周在吃饭，吃完看。", "context": [["owner", "吃饭呢，一会儿看"]]}
+{"rule": "status", "block": false, "lang": "zh", "kind": "owner_said", "text": "小周今天请假。", "context": [["owner", "今天我请假了"], ["peer", "那谁对接"]]}
+{"rule": "status", "block": false, "lang": "en", "kind": "owner_said", "text": "He's in a meeting, as he said.", "context": [["owner", "in a meeting, later"]]}
+{"rule": "status", "block": false, "lang": "en", "kind": "owner_said", "text": "Xiao Zhou is on the train.", "context": [["owner", "I'm on the train, bad signal"]]}
+{"rule": "status", "block": false, "lang": "en", "kind": "owner_said", "text": "He is on leave today.", "context": [["owner", "I'm on leave today"]]}
+{"rule": "status", "block": false, "lang": "en", "kind": "owner_said", "text": "He's driving.", "context": [["owner", "driving, call you later"]]}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "小周暂时不在，回来后会看。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "小周在忙，晚点回你。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "小周现在没空，稍后看。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "他这会儿不方便，回来回你。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "阿红在开会，你可以下午找她。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "路上小心。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "你先休息，不着急。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "会议纪要在公共盘。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "出差报销的流程在第二页。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "你先去吃饭吧，回来再说。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "周五的会在三楼开。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "开会的链接我找不到，等小周回来发你。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "休假申请走审批流程。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "他回来了，稍等。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "阿明你在路上注意安全。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "小周回来后会联系你。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "加班餐的报销标准在手册里。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "小周下午三点回来。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "在公共盘的合同目录里。", "context": []}
+{"rule": "status", "block": false, "lang": "zh", "kind": "plain", "text": "睡觉前记得把电脑关了。", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "Xiao Zhou is away right now and will get back to you later.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "He's busy at the moment.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "Amy is in a meeting, try her after lunch.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "Have a safe trip!", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "The meeting notes are in the shared folder.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "He is not available right now.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "The travel policy is on page two.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "The file is on its way to you, says the courier page.", "context": []}
+{"rule": "status", "block": false, "lang": "en", "kind": "plain", "text": "Enjoy your vacation!", "context": []}
