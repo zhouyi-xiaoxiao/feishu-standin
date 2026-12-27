@@ -5,7 +5,7 @@
 不管：每一步的细节（都在各自模块里）。tick 是全系统唯一的发送者，工人只交回 JSON。
 """
 
-import contextlib, datetime, json, os, signal, sqlite3, subprocess, sys, threading, time, traceback, types
+import contextlib, datetime, json, os, re, signal, sqlite3, subprocess, sys, threading, time, traceback, types
 from concurrent.futures import ThreadPoolExecutor
 
 from . import __version__, clock as clockmod, config, doctor, gate, notify, outbox, owner, remind, scan, store, update, worker
@@ -435,8 +435,14 @@ def _act(db, cfg, lark, clock, batch, actions, say, cancel):
                  ((a["reason"] or a["summary"])[:200],))
         if a["type"] == "escalate":
             notify.enqueue(db, now, "escalate", "escalate:" + a["to"], "%s：%s%s" % (
-                batch["chat_name"], a["summary"], _then(a["summary"], "建议：" + a["suggest"]) if a["suggest"] else ""))
+                batch["chat_name"], a["summary"], _then(a["summary"], _suggest(batch, ids, a["suggest"]))))
     return ok
+
+def _suggest(batch, ids, s):
+    """上报要带建议。代理没给也马上转给机主，不退回去重写（多起一次模型，写坏了还可能没人管）：写明没有，附上对方的原话。"""
+    if re.fullmatch(r"\W*(?:(?:暂?无|没有|空)(?:建议)?|none|null|nil|n/?a)?\W*", s, re.I):
+        return "助手没有给建议，对方原话：「%s」" % _said(batch, ids)
+    return "建议：" + s
 
 def _then(head, tail):
     """接在一句话后面：前一句已经以句末标点结尾就不再加句号（免得出现「。。建议：」）。"""

@@ -6,7 +6,7 @@
 
 Several consecutive messages can share one reply: put the last message id in `to` and the others in `covers`. Each message may appear in only one action.
 
-When escalating, write `summary` as what happened (who wants what) and the one point {owner} must decide, and `suggest` as the reply you would recommend, or leave it empty. Because a message can only be in one action, escalate on its own; do not also reply to the same message.
+When escalating, write `summary` as what happened (who wants what) and the one point {owner} must decide, and `suggest` as the reply or next step you would recommend. `suggest` is required; if it cannot be settled yet, say what to ask first. Because a message can only be in one action, escalate on its own; do not also reply to the same message.
 
 If the prompt contains a section saying your last output was sent back, fix the stated problem and give outcomes for all messages again.
 
