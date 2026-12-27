@@ -174,6 +174,8 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
         stats["new"] = res["new"]
         say("扫描：新消息 %d 条，通知 %d 条，出错 %s" % (res["new"], res["notices"], res["errors"] or "无"))
         say(scan.others_line(db, cfg, clock.now(), res["others_read"]))
+        if store.current_mode(db, cfg) != "dry-run" and (n := owner.drop_answered(db)):  # 演练时每条都是他自己回的：留着给他看
+            say("你自己回过了，更早的 %d 份草稿作废" % n)
         if store.current_mode(db, cfg) != "dry-run" and (n := remind.due(db, cfg, clock.now(), t0)):  # 演练时没替他答应过谁
             say("%d 个会话还在等你本人回，再提醒你一次" % n)
         if "auth" not in res["errors"].values() and store.get_meta(db, "lark_unavailable_since"):
@@ -286,9 +288,10 @@ def _approvals(db, cfg, lark, clock, say, cancel):
         if not v or not v.ok:
             if not v or v.disposition != "retry":  # 读不全时票据留着，下一轮再试
                 _ticket(db, clock, ap, "refused", v.code if v else "draft_changed",
-                        v and v.code in ("missing_scope", "recalled") and v.hint)
-            if v and v.code == "recalled":  # 再批准也发不了：草稿不留着
-                db.execute("UPDATE drafts SET state = 'dropped' WHERE id = ?", (ap["draft_id"],))
+                        v and (v.code in ("missing_scope", "recalled") and v.hint or v.code == "owner_replied" and "你自己回过了，草稿已作废"))
+            if v and v.code in ("recalled", "owner_replied"):  # 再批准也发不了：草稿不留着
+                db.execute("UPDATE drafts SET state = 'dropped', note = ? WHERE id = ?",
+                           (outbox.OWNER_ANSWERED if v.code == "owner_replied" else v.hint, ap["draft_id"]))
             continue
         _ticket(db, clock, ap, "used", None)  # 先作废票据再发：中途崩了也不会凭同一张票再发一次
         old = db.execute(  # 同一条来源、同样正文以前发过但对不上账：沿用原键，服务端 1 小时内只发一条

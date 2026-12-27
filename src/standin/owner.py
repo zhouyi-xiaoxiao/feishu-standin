@@ -1,12 +1,12 @@
 """机主：机器人私聊或口令群里的口令、口令群核对和往口令群发通知、先等机主自己回、本人已回就让路、停机开关。
 
 管：口令读取与四个条件、口令群（免机器人选项下只有机主一个人的群）的独群核对、往群里发消息的唯一出口、发送权限核对、STOP 文件、wait_for_owner_s、三个让路时点（挑批次时看登记的发言、派工人前现读一次会话、发送前再现读一次）、
-派工人前读到的上下文里每条是谁说的（对方、机主本人、助手代发）、「机主名下的消息哪些是助手代发的」、quiet_hours。
+本人回过以后更早的草稿作废、派工人前读到的上下文里每条是谁说的（对方、机主本人、助手代发）、「机主名下的消息哪些是助手代发的」、quiet_hours。
 不管：口令执行里的发送（approve 只写票据，见 outbox.create_approval）、通知的合并和发送（notify）。助手代发的回复也挂在机主名下，当成机主发言会让后面的消息全部让路，
 所以先按 outbox 里记的 sent_msg_id 排除；结果不明、id 还没回填的，按对账窗口内正文哈希一致排除。
 """
 
-import os, re
+import json, os, re
 
 from standin import lark as larkmod, notify, outbox, store, worker
 
@@ -224,6 +224,22 @@ def yield_pending(db, chat_id, now):
     """把会话里机主发言之前的 new 消息记成 yielded，返回改了几条。"""
     return db.execute("UPDATE messages SET status = 'yielded', updated_at = ? WHERE chat_id = ? AND status = 'new' AND "
                       + ANSWERED, (now, chat_id)).rowcount
+
+def drop_answered(db):
+    """机主自己回过的：同一个会话里更早的、还挂着等批的草稿作废，返回作废了几份。只动这样的草稿：它答的每一条都排在机主最后一次发言之前，
+    写成的时间也不晚于机主说话的那一分钟。先后按顺序号比；缺顺序号时同一分钟里的分不清，不动。有批准票据等着执行的留给票据那条路。"""
+    n = 0
+    with store.tx(db):
+        for d in db.execute("SELECT d.*, o.last_ts, o.last_pos FROM drafts d JOIN owner_activity o ON o.chat_id = d.chat_id WHERE d.state = "
+                            "'open' AND d.created_at < o.last_ts - o.last_ts % 60 + 60 AND NOT EXISTS (SELECT 1 FROM approvals a WHERE "
+                            "a.draft_id = d.id AND a.state = 'open')").fetchall():
+            ids = {d["source_msg_id"], *json.loads(d["covers"] or "[]")}
+            before = db.execute("SELECT count(*) FROM messages WHERE id IN (%s) AND chat_id = ? AND CASE WHEN pos IS NOT NULL AND ? IS NOT "
+                                "NULL THEN pos < ? ELSE ts < ? END" % ",".join("?" * len(ids)), [*ids, d["chat_id"], d["last_pos"],
+                                d["last_pos"], _minute(d["last_ts"])]).fetchone()[0]
+            if before == len(ids):
+                n += db.execute("UPDATE drafts SET state = 'dropped', note = ? WHERE id = ?", (outbox.OWNER_ANSWERED, d["id"])).rowcount
+    return n
 
 def spoke_after(db, cfg, lark, chat_id, after_ts, after_id=None, since=None, seen=None):
     """发送前现读会话：after_id（时间 after_ts）之后机主说过话没有（读不全返回 None）。
