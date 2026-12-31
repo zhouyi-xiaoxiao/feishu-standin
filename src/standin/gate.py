@@ -1,18 +1,23 @@
 """发送闸门：一条工人动作能不能发，逐项检查，返回放行或拒绝码。
 
-管：会话、白名单、来源消息、锁、机主让路、正文规则、承诺兜底、发送时段、频率、模式、发送权限、身份声明，
+管：会话、白名单、来源消息、锁、机主让路、对方改口或撤回、正文规则、承诺兜底、重复的话、没有依据的话、叫错人、发送时段、频率、模式、发送权限、身份声明，
 任何一项读不全都算不过（fail closed）。
 不管：真正的发送和记账（outbox）、草稿和通知的落库（loop 按 disposition 处理）。
 """
 
 import os, re, unicodedata
 
-from standin import clock as clockmod, lark as larkmod, outbox, owner, store
+from standin import clock as clockmod, facts, lark as larkmod, names, outbox, owner, phrases, scan, store
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 FIRST_WINDOW_S = 12 * 3600  # disclose = first 时，同一会话多久内不再重复声明
+# 重复的话：和多久以内发过的比；没有内容的只说一遍，别的话一字不差的最多说 REPEAT_MAX 遍，不到 REPEAT_MIN 个字的短答不算
+REPEAT_WINDOW_S, REPEAT_MAX, REPEAT_MIN = 6 * 3600, 2, 10
+# 起草期间对方又说了话就重写，从那条消息进来算起、这个会话的工人跑完过 REWRITE_RUNS 次后不再等；看撤回最多从本批最新一条往前 RECALL_LOOK_S 秒
+REWRITE_RUNS, RECALL_LOOK_S = 3, 3600
 # 拒绝码 -> 处置：send 发、draft 存草稿、drop 丢弃记日志、notify 转通知、yield 让路、
-# retry 消息退回下轮重来、redo 带原因让工人重写（次数用完转草稿）、escalate 存草稿并上报机主。
+# retry 消息退回下轮重来、redo 带原因让工人重写（次数用完转草稿）、escalate 存草稿并上报机主、
+# again 撤回的不用回了，其余的下一轮连新消息一起重写（不计次、不退避）。
 DISPOSITION = {
     "stopped": "draft", "not_live": "draft", "wrong_chat": "drop", "not_allowed": "notify",
     "group": "notify", "unknown_message": "drop", "already_replied": "drop", "chat_locked": "draft",
@@ -21,11 +26,19 @@ DISPOSITION = {
     "text_cred_url": "draft", "text_markdown": "redo", "text_denied": "draft", "needs_owner": "escalate",
     "text_control": "redo",
     "outside_hours": "draft", "rate_limited": "draft", "approval_invalid": "drop", "missing_scope": "draft",
+    "repeat_reply": "draft", "recalled": "again", "peer_more": "again", "claim_done": "draft",
+    "owner_status": "draft", "wrong_name": "redo",
+}
+# 没有依据的话：facts 认出的种类 -> (拒绝码, 说明)
+BASELESS = {
+    "done": ("claim_done", "像是在说事情已经办完了、发过了，可没看到你说过，你核对了再发"),
+    "status": ("owner_status", "说了你在做什么、在哪，可没看到你说过，你看过再发"),
 }
 
 class Verdict:
-    def __init__(self, ok, code=None, hint="", text="", disposition="send"):
+    def __init__(self, ok, code=None, hint="", text="", disposition="send", gone=()):
         self.ok, self.code, self.hint, self.text, self.disposition = ok, code, hint, text, disposition
+        self.gone = gone  # code 是 recalled 时：哪几条撤回了
 
 def check(db, cfg, lark, clock, batch, action, mode, approved=False, stop=False):
     """返回第一个拒绝；会话只认 batch；模式放在现读之后。approved=True 是票据路径；stop=True（run 收到退出信号）同 STOP 文件。"""
@@ -44,10 +57,13 @@ def check(db, cfg, lark, clock, batch, action, mode, approved=False, stop=False)
           or cfg.reply.send_hours and not clockmod.in_span(cfg.reply.send_hours, now, cfg.standin.timezone)
           and ("outside_hours", "不在发送时段内")
           or _rate(db, cfg, chat_id, now)
-          or _owner(db, cfg, lark, batch, ids, now)  # 放在最后（模式之前），离真正发送最近
+          or _owner(db, cfg, lark, batch, ids, now, approved)  # 离真正发送最近；排在它后面的拒绝码要记进 owner.LOOKED
+          or not approved and _repeat(db, cfg, chat_id, body, now)  # 只查库；机主已经回过的先让路，不存成草稿去打扰他
+          or not approved and cfg.reply.fact_guard and BASELESS.get(facts.unfounded(body, cfg.owner.name, batch.get("grounds") or ()))
+          or not approved and _name(db, cfg, batch, body)
           or not (mode == "notify" and approved) and _live(db, cfg, lark, mode, now)
           or _scopes(db, cfg, lark, now))  # 只有真要发时才核发送权限
-    return Verdict(False, no[0], no[1], final, DISPOSITION[no[0]]) if no else Verdict(True, None, "", final, "send")
+    return Verdict(False, no[0], no[1], final, DISPOSITION[no[0]], *no[2:]) if no else Verdict(True, None, "", final, "send")
 
 def _live(db, cfg, lark, mode, now):
     """全自动：带机器人看模式；免机器人还要口令群核对有效，过期就现核，读不到算读不全（下轮再来）。lark 为 None 时只看缓存。"""
@@ -89,13 +105,52 @@ def _rate(db, cfg, chat_id, now):
     if n_chat >= cfg.reply.per_chat_per_hour or n_all >= cfg.reply.per_hour_total:
         return "rate_limited", "每小时发送数已到上限"
 
-def _owner(db, cfg, lark, batch, ids, now):
+def _owner(db, cfg, lark, batch, ids, now, approved):
+    """发送前现读一次会话，看三件事：机主自己回过没有，对方撤回没有，对方又说了别的没有。"""
     mine = sorted((m["ts"], m.get("pos") or 0, m["id"]) for m in batch["messages"] if m["id"] in ids) or [(now, 0, None)]
-    spoke = owner.spoke_after(db, cfg, lark, batch["chat_id"], mine[-1][0], mine[-1][2])  # 现读会话，排除助手代发的
+    seen, last = {}, mine[-1][0]
+    spoke = owner.spoke_after(db, cfg, lark, batch["chat_id"], last, mine[-1][2], max(mine[0][0], last - RECALL_LOOK_S), seen)
     if spoke is None:
         return "read_failed", "发送前读会话没读全"
-    if spoke:
+    if spoke:  # 助手代发的不算
         return "owner_replied", "机主已在会话里说过话"
+    # 批准的草稿机主看过：只看被回复的那条还在不在，对方后来又说了什么不拦
+    gone = {m.get("message_id") for m in seen["all"] if m.get("deleted")} & set(ids[:1] if approved else ids)
+    if gone:
+        return "recalled", "对方已经把原来的消息撤回了", gone
+    if not approved and _more(db, cfg, batch, ids, seen["later"]):
+        return "peer_more", "对方又发来新消息，连新消息一起重写"
+
+def _more(db, cfg, batch, ids, later):
+    """对方在这之后又说了话（补充、改口、「不用了」）。工人跑完过 REWRITE_RUNS 次还在说就不再等（写坏的也算；断线、没登录、中途崩掉的不算）：旧的照发，新的下一轮再回。"""
+    known = lambda i: i in batch["message_ids"] or db.execute(  # noqa: E731  本批的，或以前已经处理过的
+        "SELECT 1 FROM messages WHERE id = ? AND status != 'new'", (i,)).fetchone()
+    first = min((m["created_at"] for m in batch["messages"] if m["id"] in ids), default=0)
+    return any(scan.wants_reply(cfg, m) and not known(m["message_id"]) for m in later) and db.execute(
+        "SELECT count(*) FROM runs WHERE chat_id = ? AND started >= ? AND "
+        "outcome IN ('ok', 'bad_output', 'error', 'timeout')", (batch["chat_id"], first)).fetchone()[0] < REWRITE_RUNS
+
+def _repeat(db, cfg, chat_id, text, now):
+    """和这个会话最近发出的回复比。机主在那之后（时间只到分钟，同一分钟也算之后）说过话，就重新算。"""
+    spoke = db.execute("SELECT last_ts - last_ts % 60 + 60 FROM owner_activity WHERE chat_id = ?", (chat_id,)).fetchone()
+    old = [strip_disclosure(cfg, r[0]) for r in db.execute(
+        "SELECT text FROM outbox WHERE chat_id = ? AND created_at >= ? AND text IS NOT NULL AND state IN (%s)"
+        % ",".join("?" * len(outbox.LIVE_STATES)),
+        (chat_id, max(now - REPEAT_WINDOW_S, spoke[0] if spoke else 0)) + outbox.LIVE_STATES)]
+    if phrases.is_holding(text, cfg.owner.name) and any(phrases.is_holding(t, cfg.owner.name) for t in old):
+        return "repeat_reply", "刚说过「不在、回来会看」这类话，这次还是没有新内容"
+    same = store.normalize_text(text)
+    if phrases.length(same) >= REPEAT_MIN and sum(store.normalize_text(t) == same for t in old) >= REPEAT_MAX:
+        return "repeat_reply", "同一句话已经说过 %d 遍" % REPEAT_MAX
+
+def _name(db, cfg, batch, text):
+    """开头喊的是白名单里别的联系人。对方的名字从会话资料里拿，拿不到就不查。"""
+    known = {r["chat_id"]: r["name"] for r in db.execute("SELECT chat_id, name FROM chats WHERE kind = 'p2p'") if r["name"]}
+    peer = known.pop(batch["chat_id"], "")
+    said = [m["text"] for m in batch["messages"]] + list(batch.get("heard") or ())
+    hit = peer and names.called(text, [peer] + [m.get("sender_name") for m in batch["messages"]],
+                                [n for c, n in known.items() if c in cfg.reply.allow], said)
+    return hit and ("wrong_name", "开头叫错人了：这个会话里的对方是%s，不是%s" % (peer, hit))
 
 def _scopes(db, cfg, lark, now):
     """缺发送权限就拒发并说清缺哪项、怎么补。"""

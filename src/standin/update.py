@@ -5,7 +5,7 @@
 git 调用不经 shell、带超时、不弹交互、不跑仓库里的钩子。
 """
 
-import contextlib, json, os, re, shlex, shutil, signal, subprocess, sys
+import contextlib, hashlib, json, os, re, shlex, shutil, signal, subprocess, sys
 
 from . import __version__, notify, outbox, store, worker
 
@@ -17,7 +17,8 @@ WRITE_S, TERM_S = 120, 5  # 会写工作区的 git 命令多给点时间：写�
 WHY = {"auto_off": "auto = off", "interval": "还没到检查间隔", "not_git": "程序目录不是 git 检出（下载压缩包装的不会自动升级）",
        "no_git": "找不到 git 命令", "no_origin": "没有 origin 远端", "detached": "不在分支上（游离 HEAD）", "head": "读不出当前提交",
        "dirty": "被跟踪的文件有本地改动", "busy": "有在途的发送或在跑的工人", "fetch": "取标签失败", "merge": "快进失败，已退回原来的提交",
-       "not_descendant": "新标签不是当前提交的后代，只做快进", "clash": "新版本要放的文件和你本地没提交的文件同名，不覆盖"}
+       "not_descendant": "新标签不是当前提交的后代，只做快进", "clash": "新版本要放的文件和你本地没提交的文件同名，不覆盖",
+       "pending": "上次自动升级还没做完，下一轮会接着收拾；要你处理的写在 ./standin status 里"}
 
 def _git(root, *args, timeout=GIT_S):
     """不经 shell、带超时、不弹交互：脱离控制终端（ssh 要口令、问主机指纹时直接失败），超时连子进程（ssh 等）一起杀。
@@ -49,6 +50,31 @@ def version_of(root):
             return re.search(r'__version__ = "([^"]+)"', f.read()).group(1)
     except (OSError, AttributeError):
         return __version__
+
+def code_of(root):
+    """程序目录里那份代码、自带词表和提示词的指纹；读不出、少了提示词返回 None。src/standin 下加了新的子目录要写进来。
+    点开头的（编辑器、系统留下的）和 prompts 里程序不读的文件不算。"""
+    h, top = hashlib.sha256(), os.path.join(root, "src", "standin")
+    try:
+        files = [os.path.join(d, n) for d in ("", "data") for n in sorted(os.listdir(os.path.join(top, d)))
+                 if n.endswith((".py", ".txt")) and not n.startswith(".")]
+        for name in files + [os.path.join("prompts", n) for n in worker.PROMPTS]:
+            with open(os.path.join(top, name), "rb") as f:
+                h.update(b"%s %s\n" % (name.encode(), hashlib.sha256(f.read()).hexdigest().encode()))
+    except OSError:
+        return None
+    return h.hexdigest()
+
+LOADED = code_of(ROOT)  # 这个进程启动时磁盘上的代码，也就是它载入的那份
+IN_PLACE = os.path.dirname(os.path.abspath(__file__)) == os.path.join(ROOT, "src", "standin")  # 是不是从程序目录里跑的，只看路径
+
+def code_state():
+    """拿磁盘上的代码和这个进程载入的比。same：同一份；moved：不是同一份了（启动时可能正好新旧文件混着，后来别处收拾好了，
+    版本号不一定看得出来）；unreadable：现在读不出。程序不是从 src/standin 下跑的没法比，当 same。"""
+    if not IN_PLACE:
+        return "same"
+    now = code_of(ROOT)
+    return "unreadable" if now is None else "same" if now == LOADED else "moved"
 
 def _ver(s):
     m = TAG_RE.fullmatch(s)
@@ -82,7 +108,9 @@ def run(root, db, cfg, clock, check=False, python=None):
     hold 为真：程序目录停在没过自检（或还没跑成自检）的版本上，或者新旧文件混着，调用方这一轮不派工人、不发送。
     restart 为真：刚从那种状态退回旧版，但这个进程载入的还是退回之前的代码，调用方结束这一轮，下一轮用旧版代码。"""
     now, cur, python = clock.now(), version_of(root), python or sys.executable
-    if not check and store.get_meta(db, "update_pending"):
+    if store.get_meta(db, "update_pending"):
+        if check:  # 只查不动：不收拾，也不记结果，免得盖掉 status 里写的处理办法
+            return {"result": "skipped", "why": "pending", "from": cur, "to": None}
         res = _recover(root, db, cfg, now, python, cur)
         if not store.get_meta(db, "update_pending"):  # 停下来时通知过的，收拾好了说一声；没通知过就什么都不发
             notify.alert(db, now, "update_stuck", False, "上次没做完的自动升级收拾好了，恢复照常运行")
@@ -107,6 +135,9 @@ def run(root, db, cfg, clock, check=False, python=None):
     rc, old = _git(root, "rev-parse", "--verify", "HEAD")
     rc2, added = _git(root, "diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", sha)
     clash = [f for f in added.split("\0") if f and os.path.lexists(os.path.join(root, f))]
+    if clash:  # 不说的话会一直停在旧版。每个新版本只说一次；旧版照常运行，不算紧急
+        notify.enqueue(db, now, "alert", "update_clash:" + tag, "自动升级到 %s 没有做：新版本要放的文件，你本地已经有同名的，没有覆盖：%s%s。不是你建的，就是上次升级中断留下的，删掉它；是你自己的，先移到别处。挪开以后，下次检查时会再升；现在的版本照常运行" % (
+            tag[1:], "、".join(clash[:5]), "，共 %d 个" % len(clash) if len(clash) > 5 else ""))
     if rc or rc2 or not old or clash:  # 被 .gitignore 忽略的本地文件（例如配置）git 会直接覆盖，先拦下
         return _note(db, now, dict(res, result="skipped", why="clash" if clash else "head", note="、".join(clash[:5])))
     store.set_meta(db, "update_pending", json.dumps([old, tag, sha]))  # 中途被杀，下次启动认得出这次没做完

@@ -5,13 +5,15 @@
 不管：每一步的细节（都在各自模块里）。tick 是全系统唯一的发送者，工人只交回 JSON。
 """
 
-import contextlib, datetime, json, os, signal, sqlite3, subprocess, sys, threading, time, traceback, types
+import contextlib, datetime, json, os, re, signal, sqlite3, subprocess, sys, threading, time, traceback, types
 from concurrent.futures import ThreadPoolExecutor
 
-from . import __version__, clock as clockmod, config, doctor, gate, notify, outbox, owner, scan, store, update, worker
+from . import __version__, clock as clockmod, config, doctor, gate, notify, outbox, owner, remind, scan, store, update, worker
 from .lark import Lark
 
 BACKOFF_S, RUNTIME_DOWN_S, CONTEXT_N, ERRORS_ALERT = 600, 1800, 20, 3  # ERRORS_ALERT：run 连续出错几轮提醒机主
+TRANSIENT_MAX = 4  # 502、断流这类临时故障连着几次就不再试；每次等的时间翻倍
+MOVED_ALERT = 5  # 程序文件连着几轮都在变就提醒机主
 
 def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel=None):
     """跑一轮，返回退出码。拿不到锁打印 BUSY 返回 0；库打不开走本机兜底通知返回 2。
@@ -31,6 +33,7 @@ def tick(cfg, clock=None, lark=None, verbose=False, out=None, stats=None, cancel
         return 0
 
 HELD = "上次自动升级没做完，程序文件不是一个自检过的版本"
+UNREADABLE = "程序目录里有文件读不出来，说不准是不是正在用的这一版"
 
 def _default_reexec(argv):
     if os.name == "nt":
@@ -67,6 +70,8 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec
             if (errs := errs + 1 if box.get("error") else 0) == ERRORS_ALERT:  # 库可能就是病根：走本机兜底通知
                 notify.local_fallback(cfg, "standin run 连续 %d 轮出错：%s" % (errs, box["error"]), clock.now())
             if stats.get("updated") and not cancel.is_set():
+                if stats["updated"] == "moved":  # 可能还有人在改：隔满一个间隔再重启，免得新进程一起来又不一样，来回空转
+                    cancel.wait(max(0.0, cfg.standin.tick_interval_s - (time.monotonic() - t0)))
                 break
             if rounds is None or n < rounds:
                 cancel.wait(max(0.0, cfg.standin.tick_interval_s - (time.monotonic() - t0)))
@@ -76,7 +81,8 @@ def run(cfg, clock=None, lark=None, verbose=False, out=None, rounds=None, reexec
     if cancel.is_set():
         out.write("收到退出信号，已退出\n")
     elif stats.get("updated") or moved:  # 升级过了：换成新代码重新执行自己，参数照旧
-        out.write("已退回原来的版本，重新启动\n" if stats.get("updated") == "back" else "已自动升级，用新版本重新启动\n")
+        out.write({"back": "已退回原来的版本，重新启动\n", "moved": "程序文件换过了，重新启动\n"}.get(
+            stats.get("updated"), "已自动升级，用新版本重新启动\n"))
         out.flush()
         reexec([sys.executable, os.path.abspath(sys.argv[0])] + sys.argv[1:])
     return 0
@@ -114,7 +120,10 @@ def _summary(cfg, clock, n, box, stats, took):
     if stats.get("stopped"):
         return head + "已停机（STOP），不派工人、不发送；./standin start 恢复"
     if stats.get("held"):
-        return head + "%s，不派工人、不发送；处理办法见 ./standin status" % HELD
+        return head + "%s，不派工人、不发送；%s" % (
+            stats["held"], "处理办法见 ./standin status" if stats["held"] == HELD else "读得出了自动恢复")
+    if stats.get("updated"):
+        return head + "程序文件换过了，到此为止，换成现在的文件再跑"
     if "pending" not in stats:
         return head + "没有跑完（退出码 %s，原因见上面）" % box.get("rc")
     return head + "新消息 %d 条，派工人 %d 批，发送 %d 条，草稿 %d 份，待处理 %d 条（%.1f 秒）" % (
@@ -131,15 +140,29 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
     t0, stats, cancel = clock.now(), {} if stats is None else stats, cancel or threading.Event()
     try:
         up = update.auto(db, cfg, clock, say)
-        if up.get("result") == "updated" or up.get("restart"):  # 只在一轮的最开头；这一轮到此为止，下一轮用换好的代码
-            stats["updated"] = "back" if up.get("restart") else True
+        code = "same" if up.get("hold") else update.code_state()  # 停住时不换：磁盘上的可能是坏的，换了连通知都发不出去
+        moved, held = code == "moved", HELD if up.get("hold") else UNREADABLE if code == "unreadable" else None
+        if up.get("result") == "updated" or up.get("restart") or moved:  # 只在一轮的最开头；这一轮到此为止，下一轮用换好的代码
+            stats["updated"] = "back" if up.get("restart") else True if up.get("result") == "updated" else "moved"
+            if stats["updated"] == "moved":
+                say("程序文件和这个进程启动时的不一样了：这一轮不派工人、不发送，下一轮用现在的文件")
+                store.set_meta(db, "code_moved", n := int(store.get_meta(db, "code_moved", 0)) + 1)
+                if n >= MOVED_ALERT and notify.alert(db, clock.now(), "code_moving", True, "程序目录里的文件一直在变，连着 %d 轮没有派工人、没有发送。"
+                                                     "看看是什么在改 src/standin 下的文件，停下来就自动恢复" % n):
+                    notify.flush(db, cfg, lark, clock, store.current_mode(db, cfg))
             store.set_meta(db, "last_tick", clock.now())
             return 0
         _login_warn(db, cfg, lark, clock)
+        if not up.get("hold"):
+            notify.alert(db, clock.now(), "code_unreadable", bool(held),
+                         UNREADABLE + "。读得出之前不派工人、不发送，看看这个目录的权限和磁盘" if held else "程序目录里的文件读得出了，继续代回")
+        if not held and store.get_meta(db, "code_moved"):
+            db.execute("DELETE FROM meta WHERE k = 'code_moved'")
+            notify.alert(db, clock.now(), "code_moving", False, "程序目录里的文件不再变了，继续代回")
         fresh, hold = _commands(db, cfg, lark, clock, say), _no_bot_live(db, cfg, clock, say)
-        if owner.stopped(cfg) or up.get("hold"):  # hold：程序目录停在没过自检的版本上，和停机一样只读口令、发通知
-            stats["stopped" if owner.stopped(cfg) else "held"] = True
-            say("已停机（STOP）：不派工人、不发送" if stats.get("stopped") else "%s：不派工人、不发送" % HELD)
+        if owner.stopped(cfg) or held:  # 程序目录停在没过自检的版本上，或者读不出：和停机一样只读口令、发通知
+            stats["stopped" if owner.stopped(cfg) else "held"] = held or True
+            say("已停机（STOP）：不派工人、不发送" if stats.get("stopped") else "%s：不派工人、不发送" % held)
             notify.flush(db, cfg, lark, clock, store.current_mode(db, cfg))  # 「已停」的回执、升级停住的通知要让机主看到
             store.set_meta(db, "last_tick", clock.now())
             return 0
@@ -151,6 +174,10 @@ def _locked_tick(cfg, clock, lark, verbose, out, stats=None, cancel=None):
         stats["new"] = res["new"]
         say("扫描：新消息 %d 条，通知 %d 条，出错 %s" % (res["new"], res["notices"], res["errors"] or "无"))
         say(scan.others_line(db, cfg, clock.now(), res["others_read"]))
+        if store.current_mode(db, cfg) != "dry-run" and (n := owner.drop_answered(db)):  # 演练时每条都是他自己回的：留着给他看
+            say("你自己回过了，更早的 %d 份草稿作废" % n)
+        if store.current_mode(db, cfg) != "dry-run" and (n := remind.due(db, cfg, clock.now(), t0)):  # 演练时没替他答应过谁
+            say("%d 个会话还在等你本人回，再提醒你一次" % n)
         if "auth" not in res["errors"].values() and store.get_meta(db, "lark_unavailable_since"):
             db.execute("DELETE FROM meta WHERE k = 'lark_unavailable_since'")
             notify.alert(db, clock.now(), "lark_unavailable", False, "飞书身份恢复了，继续代回")
@@ -260,7 +287,11 @@ def _approvals(db, cfg, lark, clock, say, cancel):
         v = batch and gate.check(db, cfg, lark, clock, batch, action, store.current_mode(db, cfg), True, cancel.is_set())
         if not v or not v.ok:
             if not v or v.disposition != "retry":  # 读不全时票据留着，下一轮再试
-                _ticket(db, clock, ap, "refused", v.code if v else "draft_changed", v and v.code == "missing_scope" and v.hint)
+                _ticket(db, clock, ap, "refused", v.code if v else "draft_changed",
+                        v and (v.code in ("missing_scope", "recalled") and v.hint or v.code == "owner_replied" and "你自己回过了，草稿已作废"))
+            if v and v.code in ("recalled", "owner_replied"):  # 再批准也发不了：草稿不留着
+                db.execute("UPDATE drafts SET state = 'dropped', note = ? WHERE id = ?",
+                           (outbox.OWNER_ANSWERED if v.code == "owner_replied" else v.hint, ap["draft_id"]))
             continue
         _ticket(db, clock, ap, "used", None)  # 先作废票据再发：中途崩了也不会凭同一张票再发一次
         old = db.execute(  # 同一条来源、同样正文以前发过但对不上账：沿用原键，服务端 1 小时内只发一条
@@ -322,11 +353,17 @@ def _pick(db, cfg, lark, now, say=lambda s: None):
         ctx = _context(db, cfg, lark, batch, now, say)
         if ctx is None:
             continue
+        spent = [r["id"] for r in rows if r["attempts"] >= cfg.agent.max_attempts]
+        if spent:  # 每次都崩在工人途中，次数用完了；机主自己回过的上面已经让路。同批其余的下一轮再派
+            _fail(db, cfg, now, dict(batch, message_ids=spent), "处理到一半就中断了")
+            continue
         with store.tx(db):
-            _set(db, ids, now, "running")
+            # 起工人前先记这一次：工人途中整个进程崩掉，次数也还在
+            _set(db, ids, now, "running", ", attempts = attempts + 1")
         for r in (r for r in rows if r["kind"] != "text"):
             notify.enqueue(db, now, "attachment", "attachment:" + r["id"], "%s 发了附件或图片，助手看不到内容" % batch["chat_name"])
         hint = next((r["result_note"] for r in rows if r["result_note"]), None)
+        batch["grounds"], batch["heard"] = worker.owner_words(cfg, batch, ctx), worker.heard(cfg, batch, ctx)
         out.append((batch, worker.build_prompt(cfg, batch, ctx, hint)))
     return out
 
@@ -349,8 +386,9 @@ def _context(db, cfg, lark, batch, now, say):
 def _settle(db, cfg, lark, clock, batch, r, say, cancel):
     now, ids = clock.now(), batch["message_ids"]
     with store.tx(db):
-        if r.counts_attempt:
-            db.execute("UPDATE messages SET attempts = attempts + 1 WHERE id IN (%s)" % outbox._q(len(ids)), ids)
+        if not r.counts_attempt:
+            # 起工人前已经先记过：没登录、额度用完、停机、断线、没真正起来的，还回去
+            db.execute("UPDATE messages SET attempts = max(0, attempts - 1) WHERE id IN (%s)" % outbox._q(len(ids)), ids)
         if r.outcome == "unavailable":
             store.set_meta(db, "runtime_unavailable_until", now + RUNTIME_DOWN_S)
             store.set_meta(db, "runtime_unavailable_reason", r.error)
@@ -363,16 +401,23 @@ def _settle(db, cfg, lark, clock, batch, r, say, cancel):
         if r.outcome == "ok":
             notify.alert(db, now, "runtime_unavailable", False, "代理运行时恢复了")
         if r.outcome != "ok" or not _act(db, cfg, lark, clock, batch, r.actions, say, cancel):
-            _fail(db, cfg, now, batch, r.error or r.outcome)
+            _fail(db, cfg, now, batch, r.error or r.outcome, _dropped(db, batch) if r.outcome == "transient" else 0)
 
-def _fail(db, cfg, now, batch, why):
-    """本批失败：次数没用完就退避 10 分钟，用完了标 failed 并告诉机主。"""
+def _dropped(db, batch):
+    """这个会话的工人连着断线几次了：从本批第一条进来以后、上一次跑成以后算起。从运行记录里数，不另存。"""
+    first = min(m["created_at"] for m in batch["messages"])
+    return db.execute("SELECT count(*) FROM runs WHERE chat_id = ? AND outcome = 'transient' AND started >= ? AND id > "
+                      "(SELECT COALESCE(max(id), 0) FROM runs WHERE chat_id = ? AND outcome = 'ok')",
+                      (batch["chat_id"], first, batch["chat_id"])).fetchone()[0]
+
+def _fail(db, cfg, now, batch, why, dropped=0):
+    """本批失败：次数没用完就退避 10 分钟，用完了标 failed 并告诉机主。dropped 是连着断线的次数，另有上限，每次等的时间翻倍。"""
     ids = batch["message_ids"]
     rows = db.execute("SELECT id, attempts FROM messages WHERE status IN ('running', 'new') AND id IN (%s)"
                       % outbox._q(len(ids)), ids).fetchall()
-    used = [x["id"] for x in rows if x["attempts"] >= cfg.agent.max_attempts]
+    used = [x["id"] for x in rows if (dropped >= TRANSIENT_MAX if dropped else x["attempts"] >= cfg.agent.max_attempts)]
     with store.tx(db):
-        _set(db, [x["id"] for x in rows if x["id"] not in used], now, "new", ", next_try_at = ?", (now + BACKOFF_S,))
+        _set(db, [x["id"] for x in rows if x["id"] not in used], now, "new", ", next_try_at = ?", (now + BACKOFF_S * 2 ** max(0, dropped - 1),))
         _set(db, used, now, "failed", ", result_note = ?", (why,))
     if used:
         notify.enqueue(db, now, "worker_failed", "worker_failed:%s" % used[0],
@@ -391,8 +436,14 @@ def _act(db, cfg, lark, clock, batch, actions, say, cancel):
                  ((a["reason"] or a["summary"])[:200],))
         if a["type"] == "escalate":
             notify.enqueue(db, now, "escalate", "escalate:" + a["to"], "%s：%s%s" % (
-                batch["chat_name"], a["summary"], _then(a["summary"], "建议：" + a["suggest"]) if a["suggest"] else ""))
+                batch["chat_name"], a["summary"], _then(a["summary"], _suggest(batch, ids, a["suggest"]))))
     return ok
+
+def _suggest(batch, ids, s):
+    """上报要带建议。代理没给也马上转给机主，不退回去重写（多起一次模型，写坏了还可能没人管）：写明没有，附上对方的原话。"""
+    if re.fullmatch(r"\W*(?:(?:暂?无|没有|空)(?:建议)?|none|null|nil|n/?a)?\W*", s, re.I):
+        return "助手没有给建议，对方原话：「%s」" % _said(batch, ids)
+    return "建议：" + s
 
 def _then(head, tail):
     """接在一句话后面：前一句已经以句末标点结尾就不再加句号（免得出现「。。建议：」）。"""
@@ -423,11 +474,14 @@ def _reply(db, cfg, lark, clock, batch, a, ids, say, cancel):
     did = None
     with store.tx(db):
         if d == "yield":
-            _set(db, ids, now, "yielded")
+            _set(db, ids, now, "yielded", ", attempts = max(0, attempts - 1)")
         elif d == "retry":  # 发送前读不全不是工人的错，把这次的次数还回去
             _set(db, ids, now, "new", ", next_try_at = ?, attempts = max(0, attempts - 1)", (now + BACKOFF_S,))
         elif d == "redo":
             _set(db, ids, now, "new", ", result_note = ?", (v.hint,))
+        elif d == "again":
+            _set(db, v.gone, now, "skipped", ", attempts = max(0, attempts - 1), result_note = ?", (v.code,))
+            _set(db, [i for i in ids if i not in v.gone], now, "new", ", attempts = max(0, attempts - 1)")
         elif d == "notify":
             _set(db, ids, now, "escalated", ", result_note = ?", (v.code,))
         else:
@@ -438,10 +492,18 @@ def _reply(db, cfg, lark, clock, batch, a, ids, say, cancel):
     if d == "notify":
         notify.enqueue(db, now, "escalate", "refused:" + a["to"], "%s 的消息没有代回（%s）" % (batch["chat_name"], v.code))
     elif did and (mode != "dry-run" or d == "escalate"):  # 演练模式的草稿只留在本地
-        notify.enqueue(db, now, "escalate" if d == "escalate" else "draft", "draft:%d" % did,
-                       "草稿 %d（%s）%s →「%s」。%s" % (did, v.code, batch["chat_name"], " ".join(v.text.split())[:200],
-                                                     notify.approve_hint(cfg, did)))
+        what = "草稿 %d（%s）%s →「%s」。%s" % (did, v.code, batch["chat_name"], " ".join(v.text.split())[:200],
+                                             notify.approve_hint(cfg, did))
+        if v.code == "repeat_reply":  # 这次对方什么都没收到：说清他又说了什么
+            what = "%s又发来「%s」，助手想回的话刚说过，没有再发。%s" % (batch["chat_name"], _said(batch, ids), what)
+        elif v.code in [code for code, _ in gate.BASELESS.values()]:
+            what = "%s发来「%s」，助手想回的话%s，没有发。%s" % (batch["chat_name"], _said(batch, ids), v.hint, what)
+        notify.enqueue(db, now, "escalate" if d == "escalate" else "draft", "draft:%d" % did, what)
     return True
+
+def _said(batch, ids):
+    """对方这几条说了什么，合成一行。"""
+    return scan.clip(" ".join(m["text"] or "[附件]" for m in batch["messages"] if m["id"] in ids))
 
 def _log(cfg, now, event, **kw):
     store.log_event(cfg.state_dir, now, event, tz=clockmod.tz(cfg.standin.timezone), **kw)

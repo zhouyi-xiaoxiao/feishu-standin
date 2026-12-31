@@ -4,7 +4,7 @@
 
 你不在的时候，它以你本人的飞书身份读白名单里的一对一私聊，交给你配置的 AI 服务起草回复，回复过了一道写在代码里的发送闸门才会发出。已经有飞书命令行登录的话，可以不开机器人、不发布应用，只用这个登录好的你本人身份。
 
-版本 0.3.1。Python 3.9 以上，只用标准库，免安装。支持 macOS、Windows 和 Linux；每次往分支推送都在这三个系统上用 Python 3.9 和 3.13 各跑一遍全套测试，结果见 [Actions](https://github.com/zhouyi-xiaoxiao/feishu-standin/actions/workflows/tests.yml)。
+版本 0.3.4。Python 3.9 以上，只用标准库，免安装。支持 macOS、Windows 和 Linux；每次往分支推送都在这三个系统上用 Python 3.9 和 3.13 各跑一遍全套测试，结果见 [Actions](https://github.com/zhouyi-xiaoxiao/feishu-standin/actions/workflows/tests.yml)。
 
 ## 它不是什么
 
@@ -210,10 +210,10 @@ Windows 的 PowerShell 或 CMD 里同样是这三条，把 `./standin` 换成 `.
 - **init 说认不出机器人私聊**：先在飞书里给你的应用机器人发一句话，再重跑 `./standin init`；还不行就从它列出的候选里挑一个，用 `--bot-chat` 指定。
 - **init 或 doctor 说飞书命令行「N 秒没有返回」**：这是超时，不是找不到。经 npx 启动在机器忙时可能要三十多秒；全局安装（`npm i -g @larksuite/cli`，`lark_cmd` 写 `lark-cli` 或绝对路径）快得多。`init` 固定等 30 秒；`doctor` 和日常运行的等待时间可以用 `lark_timeout_s` 调大。
 - **定时服务装了不跑**：`./standin doctor` 看「心跳」；后台环境找不到命令时，把配置里的 `lark_cmd` 和代理命令写成绝对路径，再重新 `service install --apply`。日志在 `~/.standin/logs/`，可以用 `./standin log --chat <chat_id>` 看（日志不记正文，只记哈希、长度和拒绝码）。
-- **代理没登录或额度用完**：只认明确的文案（未登录、401、403、429、额度用完），认出来就 30 分钟内不派、不计失败次数，私信你一次。超时、崩溃不算「不可用」，按这批消息的普通失败算：退避 10 分钟重试，次数用完就告诉你「助手没能处理某某的几条消息」。
+- **代理没登录或额度用完**：只认明确的文案（未登录、401、403、429、额度用完），认出来就 30 分钟内不派、不计失败次数，私信你一次。超时、崩溃、输出格式不对按这批消息的普通失败算：退避 10 分钟重试。502、503、504、断流、连接重置、连不上单独数，依次等 10、20、40 分钟，连着 4 次才放弃。次数用完就告诉你「助手没能处理某某的几条消息」。
 - **配置写错**：不认识的节或键直接报错并给出行号。注释只能独占一行（`;` 或 `#` 开头），写在值后面会被当成值的一部分。`extra_args` 里不能再给改工具、权限、沙箱、MCP、可写目录、读哪些设置的参数（例如 `--tools`、`--allowedTools`、`--permission-mode`、`-s`、`-c`、`--add-dir`、`--setting-sources`），否则拒绝启动；用 claude、codex 运行时时 `extra_args` 要以 `-` 开头的参数开始（开头的裸词会被当成前一个默认参数的值）。
 - **为什么这一轮没派代理**：`./standin tick --verbose` 会说原因，例如「先等你自己回，还剩 80 秒」（`wait_for_owner_s`，默认 120 秒），或「你在这批消息之后说过话，让路」；也会说这一轮读没读白名单外私聊和群里 @我、下次什么时候读。
-- **为什么它没回**：`./standin drafts` 看草稿和拒绝码（例如 `owner_replied` 你已经回过、`outside_hours` 不在发送时段、`needs_owner` 像是在替你做承诺、`text_secret` 正文像带了密钥）。「收到」「好的」「谢谢」这类 8 个字以内的寒暄直接跳过，不起代理。
+- **为什么它没回**：`./standin drafts` 看草稿和拒绝码（例如 `owner_replied` 你已经回过、`outside_hours` 不在发送时段、`needs_owner` 像是在替你做承诺、`text_secret` 正文像带了密钥、`repeat_reply` 刚说过一样的话、`claim_done` 说事情办完了可你没说过、`owner_status` 说了你在做什么可你没说过、`wrong_name` 开头叫错人）。对方改口或撤回的不留草稿，`./standin tick --verbose` 里能看到 `peer_more`、`recalled`。对方的 AI 助手代回的消息也不回，带来的内容会转告你（只说「在忙、稍后回」这类空话的不转）。「收到」「好的」「谢谢」这类 8 个字以内的寒暄直接跳过，不起代理。
 
 ## 已知限制
 

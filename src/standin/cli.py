@@ -378,7 +378,8 @@ def cmd_drafts(a, cfg, clock):
     if not rows:
         print("没有%s草稿" % ("" if a.all else "待处理的"))
     for r in rows:
-        state = "已批准，下一轮发" if r["id"] in ok else DRAFT_STATES.get(r["state"], r["state"])
+        state = "已批准，下一轮发" if r["id"] in ok else "你自己回过，已作废" if (r["state"], r["note"]) == (
+            "dropped", outbox.OWNER_ANSWERED) else DRAFT_STATES.get(r["state"], r["state"])
         print("#%d [%s] %s %s%s %s\n    对方：%s\n    会回：%s" % (
             r["id"], state, r["name"] or r["chat_id"], r["reason_code"], "（演练：live 模式下会发出）" * (
                 r["reason_code"] == "not_live" and r["state"] == "open"), _when(cfg, r["created_at"]), r["src"] or "（看不到）",

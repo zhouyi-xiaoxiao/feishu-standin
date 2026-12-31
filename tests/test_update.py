@@ -4,13 +4,15 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
 from base import StandinTestCase, gone, read_pids
-from standin import loop, store, update
+from standin import __version__, loop, store, update, worker
 from tickkit import TickCase
 
 FAKE_ENTRY = """#!/usr/bin/env python3
@@ -431,6 +433,23 @@ class Interrupted(UpdateCase):
         self.assertFalse(os.path.exists(os.path.join(self.app, "new.txt")))
         self.assertEqual(self.run_update()["result"], "updated")
 
+    def test_half_written_new_file_is_told_to_the_owner_once_per_version(self):
+        """新文件只写了一半就被停：以后的升级都报同名。每个新版本通知机主一次，写明是哪个文件；删掉就照常升。"""
+        told = lambda: [r[0] for r in self.db.execute("SELECT text FROM notices WHERE key LIKE 'update_clash:%' ORDER BY id")]  # noqa: E731
+        self.release("0.3.0", extra={"new.txt": "x\ny\n"})
+        self.cut_short("merge", lambda: self.write("new.txt", "x\n"))
+        self.assertEqual((self.run_update()["why"], told()), ("merge", []))
+        for _ in range(3):
+            self.advance(86400)
+            self.assertEqual(self.run_update()["why"], "clash")
+        self.assertEqual(len(told()), 1)
+        self.assertIn("new.txt", told()[0])
+        self.assertIn("0.3.0", told()[0])
+        self.release("0.4.0")
+        self.assertEqual((self.run_update()["why"], len(told())), ("clash", 2))
+        os.remove(os.path.join(self.app, "new.txt"))
+        self.assertEqual((self.run_update()["result"], len(told())), ("updated", 2))
+
     def test_rename_target_with_a_local_file_blocks_upgrade(self):
         """新版本把文件改名到你本地已有文件的位置：也算同名，跳过，不覆盖也不清掉你的文件。"""
         git(self.origin, "mv", "standin", "entry")
@@ -685,6 +704,8 @@ class HoldOnUncheckedVersion(TickCase):
     mode = "notify"
 
     def test_no_agent_and_no_send_until_sorted_out(self):
+        # 第二条要有内容：六小时里第二句「不在、回来会看」不会再发（见 test_repeat）
+        self.script({"mode": "auto"}, {"mode": "auto", "text": "接口文档在公共盘的接口目录里，看第三节。"})
         first = self.aming_says("周五的会改到几点？")
         self.tick()
         self.world.owner_commands_bot("发 1")
@@ -724,6 +745,193 @@ class RunPicksUpNewCode(TickCase):
         self.assertEqual((rc, len(calls), tick.call_count), (0, 1, 0))
 
 
+class RunLoadedMixedFiles(TickCase):
+    """常驻的 run 启动时载入了新旧混着的文件，版本号恰好没变；别处把文件收拾好以后，不能接着用混着的代码派工人、发送。"""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg.standin.tick_interval_s = 0
+        self.app = os.path.join(self.tmp, "app")
+        for d in ("data", "prompts"):
+            os.makedirs(os.path.join(self.app, "src", "standin", d))
+        self.write("__init__.py", '__version__ = "%s"\n' % __version__)
+        self.write("loop.py", "新版\n")
+        for name in os.listdir(worker.PROMPT_DIR):
+            self.write(os.path.join("prompts", name), "提示词\n")
+        code_of = getattr(update, "code_of", lambda root: None)
+        for name, value in (("ROOT", self.app), ("LOADED", code_of(self.app))):
+            p = mock.patch.object(update, name, value, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def write(self, name, text):
+        with open(os.path.join(self.app, "src", "standin", name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def test_run_restarts_after_someone_else_put_the_files_back(self):
+        self.aming_says("周五的会改到几点？")
+        rounds = []
+
+        def auto(*args, **kw):
+            rounds.append(1)
+            if len(rounds) < 3:
+                return {"result": "skipped", "why": "dirty", "hold": True}
+            self.write("loop.py", "旧版\n")  # 两轮之间：用户删了锁，手动跑过 ./standin update 或 git reset，标记也清了
+            return {"result": "skipped", "why": "interval"}
+        calls, out = [], io.StringIO()
+        with mock.patch.object(update, "auto", auto):
+            loop.run(self.cfg, self.clock, self.lk, out=out, rounds=5, reexec=calls.append)
+        self.assertEqual((self.world.send_calls(), self.agent_calls()), ([], []))
+        self.assertEqual((len(rounds), len(calls)), (3, 1))
+        self.assertIn("重新启动", out.getvalue())
+        self.assertNotIn("没有跑完", out.getvalue())
+
+    def test_single_round_ends_when_files_changed_under_it(self):
+        mid = self.aming_says("周五的会改到几点？")
+        self.write(os.path.join("data", "holding.txt"), "改过的词表\n")
+        self.tick()
+        self.assertEqual((self.world.send_calls(), self.agent_calls()), ([], []))
+        update.LOADED = update.code_of(self.app)  # 下一轮是新起的进程，载入的就是现在的文件
+        self.tick()
+        self.assertEqual(len(self.world.replies_to(mid)), 1)
+
+    def changed_prompt(self, name):
+        """提示词一个进程只读一次：升级或别人换了提示词，不能接着用旧的那份派工人、发送。"""
+        mid = self.aming_says("周五的会改到几点？")
+        self.write(os.path.join("prompts", name), "改过的\n")
+        self.tick()
+        self.assertEqual((self.world.send_calls(), self.agent_calls()), ([], []))
+        update.LOADED = update.code_of(self.app)  # 下一轮是新起的进程
+        self.tick()
+        self.assertEqual(len(self.world.replies_to(mid)), 1)
+
+    def test_changed_prompt_text_ends_the_round_too(self):
+        self.changed_prompt("core.zh.md")
+
+    def test_changed_prompt_frame_ends_the_round_too(self):
+        self.changed_prompt("frame.json")
+
+    def test_unreadable_prompt_holds_the_round(self):
+        """读不出的提示词会被当成空的：宁可停住，也不派一个没有规则的工人。只有机主收到一次通知。"""
+        self.aming_says("周五的会改到几点？")
+        path = os.path.join(self.app, "src", "standin", "prompts", "core.zh.md")
+        os.remove(path)
+        os.makedirs(path)  # 同名目录，在哪个系统上都打不开
+        self.tick()
+        self.assertEqual(update.code_state(), "unreadable")
+        self.assertEqual((self.user_sends(), self.agent_calls()), ([], []))
+        self.assertEqual(len(self.rows("SELECT 1 FROM notices WHERE key LIKE 'alert:code_unreadable:%'")), 1)
+
+    def test_missing_prompt_holds_even_after_a_restart(self):
+        """少了一份提示词，重启也补不回来：新进程照样停住，不能带着空的规则代回。放回去就接着跑。"""
+        mid = self.aming_says("周五的会改到几点？")
+        os.remove(os.path.join(self.app, "src", "standin", "prompts", "core.zh.md"))
+        for _ in range(2):
+            self.tick()
+            update.LOADED = update.code_of(self.app)
+        self.assertEqual((self.user_sends(), self.agent_calls()), ([], []))
+        self.write(os.path.join("prompts", "core.zh.md"), "提示词\n")
+        update.LOADED = update.code_of(self.app)
+        self.tick()
+        self.assertEqual(len(self.world.replies_to(mid)), 1)
+
+    def test_files_the_program_never_reads_do_not_count(self):
+        """编辑器和系统留下的文件不是程序的一部分：不停、不重启。"""
+        for name in (".editor-cache.json", "core.zh.md~", "notes.md", "._core.zh.md"):
+            self.write(os.path.join("prompts", name), "x\n")
+        for name in (".loop.py", "._loop.py", os.path.join("data", "._holding.txt")):
+            self.write(name, "x\n")
+        self.assertEqual(update.code_state(), "same")
+
+    def test_every_file_the_program_ships_is_compared(self):
+        """拿真的 src/standin 逐个改：以后加了新的子目录或新的文件类型，忘了算进来，这里就不过。"""
+        real, app = os.path.dirname(os.path.abspath(update.__file__)), os.path.join(self.tmp, "real")
+        top = os.path.join(app, "src", "standin")
+        shutil.copytree(real, top, ignore=shutil.ignore_patterns("__pycache__", ".*"))
+        files = [os.path.join(d, n) for d, _, names in os.walk(top) for n in names]
+        self.assertGreater(len(files), 20)
+        before, missed = update.code_of(app), []
+        self.assertIsNotNone(before)
+        for path in files:
+            with open(path, "rb") as f:
+                old = f.read()
+            with open(path, "ab") as f:
+                f.write(b"\n")
+            if update.code_of(app) == before:
+                missed.append(os.path.relpath(path, top))
+            with open(path, "wb") as f:
+                f.write(old)
+        self.assertEqual(missed, [])
+        self.assertEqual(update.code_of(app), before)
+
+    def test_no_restart_while_the_upgrade_is_on_hold(self):
+        """停住时磁盘上的可能是坏的：换过去连通知都发不出，所以留在现在的进程里，只是不派工人、不发送。"""
+        self.aming_says("周五的会改到几点？")
+        self.write("loop.py", "写了一半\n")
+        calls, held = [], lambda *args, **kw: {"result": "skipped", "why": "dirty", "hold": True}
+        with mock.patch.object(update, "auto", held):
+            loop.run(self.cfg, self.clock, self.lk, out=io.StringIO(), rounds=2, reexec=calls.append)
+        self.assertEqual(update.code_state(), "moved")
+        self.assertEqual((calls, self.world.send_calls(), self.agent_calls()), ([], [], []))
+
+    def test_caches_do_not_cause_restarts(self):
+        self.write("loop.cpython-39.pyc", "缓存")
+        self.assertEqual(update.code_state(), "same")
+
+    def test_unreadable_files_hold_the_round_and_the_owner_is_told_once(self):
+        """说不准磁盘上是什么：不派工人、不发送，也不重启（换过去可能起不来）；读得出了照常接着跑。"""
+        mid = self.aming_says("周五的会改到几点？")
+        calls, out = [], io.StringIO()
+        with mock.patch.object(update, "ROOT", os.path.join(self.tmp, "gone")):
+            loop.run(self.cfg, self.clock, self.lk, out=out, rounds=3, reexec=calls.append)
+        self.assertEqual((calls, self.world.replies_to(mid), self.agent_calls()), ([], [], []))
+        self.assertIn("读不出", out.getvalue())
+        told = [r[0] for r in self.db.execute("SELECT text FROM notices WHERE key LIKE 'alert:code_unreadable:%'")]
+        self.assertEqual(len(told), 1, told)
+        self.assertNotIn(self.tmp, told[0])  # 不把本机路径写进飞书
+        count = lambda: self.rows("SELECT count(*) FROM notices WHERE key LIKE 'alert:code_unreadable:%'")[0][0]  # noqa: E731
+        with mock.patch.object(update, "auto", lambda *args, **kw: {"result": "skipped", "why": "dirty", "hold": True}):
+            self.tick()  # 又碰上升级停住：没去比，不能说「读得出了」
+        self.assertEqual(count(), 1)
+        self.tick()
+        self.assertEqual((len(self.world.replies_to(mid)), count()), (1, 2))  # 恢复了也说一声
+
+    def test_restart_waits_for_the_next_interval(self):
+        """文件要是一直有人在改，新进程第一轮就又不一样：隔满一个间隔再重启，不空转。"""
+        self.cfg.standin.tick_interval_s = 1
+        self.write("loop.py", "旧版\n")
+        calls, t0 = [], time.monotonic()
+        loop.run(self.cfg, self.clock, self.lk, out=io.StringIO(), rounds=5, reexec=lambda argv: calls.append(time.monotonic() - t0))
+        self.assertEqual(len(calls), 1)
+        self.assertGreaterEqual(calls[0], 1)
+
+    def test_files_that_keep_changing_are_told_to_the_owner_once(self):
+        mid = self.aming_says("周五的会改到几点？")
+        told = lambda: self.rows("SELECT text FROM notices WHERE key LIKE 'alert:code_moving:%'")  # noqa: E731
+        for n in range(1, 8):  # 每一轮都是新进程，载入以后文件又变了
+            self.write("loop.py", "第 %d 次改\n" % n)
+            self.tick()
+            self.assertEqual(len(told()), int(n >= loop.MOVED_ALERT), n)
+            update.LOADED = update.code_of(self.app)
+        self.assertEqual((self.world.replies_to(mid), self.agent_calls()), ([], []))
+        self.assertIn("一直在变", self.bot_sends()[0]["stdin"])
+        self.tick()  # 不变了：照常代回，说一声
+        self.assertEqual((len(self.world.replies_to(mid)), len(told())), (1, 2))
+        self.write("loop.py", "隔了一阵又改一次\n")
+        self.tick()
+        self.assertEqual(len(told()), 2)  # 重新数，只改一次不算
+
+    def test_unreadable_at_startup(self):
+        """启动时就读不出：现在读得出了就换成现在的，还读不出就停住，不管是文件还是目录读不出。
+        程序不是从 src/standin 下跑的没法比，照常跑，不会每轮都停。"""
+        with mock.patch.object(update, "LOADED", None):
+            self.assertEqual(update.code_state(), "moved")
+            with mock.patch.object(update, "ROOT", os.path.join(self.tmp, "gone")):
+                self.assertEqual(update.code_state(), "unreadable")
+                with mock.patch.object(update, "IN_PLACE", False):
+                    self.assertEqual(update.code_state(), "same")
+
+
 class Commands(UpdateCase):
     def cli(self, *args):
         from test_cli import CliCase
@@ -741,6 +949,25 @@ class Commands(UpdateCase):
             rc, out = self.cli("status")
         self.assertIn("自动升级：已自动升级到 0.3.0", out)
         self.assertEqual(self.db.execute("SELECT count(*) FROM notices").fetchone()[0], 0)  # 升级成功不发通知
+
+    def test_check_only_keeps_the_instructions_while_stuck(self):
+        """升级停住、等人处理文件时跑 update --check：说明上次还没做完；status 里仍写着是哪个文件、怎么处理，什么都不动。"""
+        self.release("0.3.0")
+        with mock.patch.object(update, "ROOT", self.app):
+            with mock.patch.object(update, "_selfcheck", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                self.run_update()  # 换好了文件、还没自检就被停
+            with open(os.path.join(self.app, "standin"), "a", encoding="utf-8", newline="\n") as f:
+                f.write("# 我改的\n")
+            self.cli("update")
+            _, before = self.cli("status")
+            head = self.head()
+            rc, out = self.cli("update", "--check")
+            _, after = self.cli("status")
+        line = lambda text: [x for x in text.splitlines() if x.startswith("自动升级：")]  # noqa: E731
+        self.assertIn("没有动它们：standin", line(before)[0])
+        self.assertEqual((rc, line(after)), (0, line(before)))
+        self.assertIn("上次自动升级还没做完", out)
+        self.assertEqual((self.head(), bool(store.get_meta(self.db, "update_pending"))), (head, True))
 
     def test_selfcheck_reads_db_without_writing_and_refuses_newer_db(self):
         rc, out = self.cli("selfcheck")

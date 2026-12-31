@@ -9,7 +9,7 @@
 
 import datetime, json, os, re, unicodedata
 
-from standin import clock as clockmod, lark as larkmod, notify, owner, store
+from standin import clock as clockmod, lark as larkmod, notify, owner, phrases, store
 
 OVERLAP_S = 120          # 读全之后下次往回多读的秒数：消息时间只到分钟，再加上两边时钟的偏差
 MAX_PAGES, MAX_LOOKBACK_S, ABANDON_AFTER_S = 10, 24 * 3600, 3 * 86400
@@ -20,7 +20,7 @@ SMALLTALK_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"
 _T = {"lookback": "「%s」落后超过 24 小时，更早的消息不会自动处理，请自己在飞书里看一眼。", "minute": "「%s」在 %s 那一分钟里消息太多，读不完，跳过了这一分钟。",
       "abandon": "「%s」连续读失败满 3 天，已停止读取：%s", "at_more": "@我 的消息一轮读不完，较早的部分没有转告。", "auth": "飞书用户身份不可用：%s",
       "at": "%s在%s里 @了你：%s", "other": "%s找你：%s", "watch": "群「%s」里 %s：%s",
-      "watch_more": "群「%s」另有 %d 条新消息没有逐条转告", "attach": "[附件]"}
+      "watch_more": "群「%s」另有 %d 条新消息没有逐条转告", "attach": "[附件]", "auto": "%s的 AI 助手或自动回复：%s（没有回它）"}
 _WORDS = {}
 
 def scan(db, cfg, lark, clock):
@@ -80,13 +80,7 @@ def is_small_talk(cfg, text):
     if path not in _WORDS:  # 一轮里每条消息都要查；词表改了重启（下一轮 tick 是新进程）就生效
         with open(path, encoding="utf-8") as f:  # 词表里的空格去掉：「thank you」和「thankyou」一样对待
             _WORDS[path] = {w.replace(" ", "") for w in (ln.strip().lower() for ln in f) if w and not w.startswith("#")}
-    return all(_segments(p, _WORDS[path]) for p in ("".join(x.split()) for x in re.split(r"[，,、。.!！~～]+", core)) if p)
-
-def _segments(s, words):  # s 能不能完全切成词表里的词（「好的谢谢」= 好的 + 谢谢）
-    ok = [True] + [False] * len(s)
-    for i in range(1, len(s) + 1):
-        ok[i] = any(ok[j] and s[j:i] in words for j in range(max(0, i - 12), i))
-    return ok[-1]
+    return all(phrases.segments(p, _WORDS[path]) for p in ("".join(x.split()) for x in re.split(r"[，,、。.!！~～]+", core)) if p)
 
 def _scan_list(db, cfg, lark, now, res):
     r = lark.list_p2p_chats(page_size=50)
@@ -115,7 +109,7 @@ def _scan_chat(db, cfg, lark, now, cid, allowed, res, notes):
             ts = now if (ts := larkmod.parse_time(m.get("create_time"))) is None else ts
             last = max(last, ts)
             if allowed:
-                _take(db, cfg, cid, m, ts, now, res)
+                _take(db, cfg, cid, m, ts, now, res, notes)
             elif m.get("message_id") and not _ignorable(cfg, m):
                 _forward(cfg, notes, "other_chat", "other", cid, m)
         if last:
@@ -202,7 +196,20 @@ def _scan_at_me(db, cfg, lark, now, res, notes):
             _truncated(cfg, res, notes, "at_me", "%d" % now, "at_more")
         _ok_cursor(db, "at_me", now - OVERLAP_S, now)
 
-def _take(db, cfg, cid, m, ts, now, res):
+def skip_reason(cfg, m):
+    """不用起工人也不用回的消息，返回 (原因, 要转告机主的内容)；要处理的返回 (None, "")。
+    对方的 AI 助手代回的不接话，免得两个助手互相回个没完；它带来的内容转告机主，只是「他在忙、稍后回你」就不转告。"""
+    text = larkmod.message_text(m) if larkmod.is_text(m) else ""
+    auto = phrases.auto_reply(text, cfg.owner.name)
+    if auto:
+        return "peer_assistant", "" if is_small_talk(cfg, auto[1]) or phrases.is_holding(auto[1], auto[0]) else auto[1]
+    return "small_talk" if is_small_talk(cfg, text) else None, ""
+
+def wants_reply(cfg, m):
+    """对方发来的、要起工人处理的一条（撤回的、机器人发的、小词表里的、对方助手代回的都不算）。"""
+    return bool(m.get("message_id")) and not _ignorable(cfg, m) and skip_reason(cfg, m)[0] is None
+
+def _take(db, cfg, cid, m, ts, now, res, notes):
     """白名单会话里的一条：机主发言登记、对方的新消息入库（按 id 去重）。"""
     mid = m.get("message_id")
     if not mid or _ignorable(cfg, m, mine=False):
@@ -215,24 +222,30 @@ def _take(db, cfg, cid, m, ts, now, res):
         return
     is_text = larkmod.is_text(m)
     name = (m.get("sender") if isinstance(m.get("sender"), dict) else {}).get("name") or ""
-    text = larkmod.message_text(m) if is_text else None
-    status = "skipped" if is_text and is_small_talk(cfg, text) else "new"
+    text, (why, said) = larkmod.message_text(m) if is_text else None, skip_reason(cfg, m)
+    status = "skipped" if why else "new"
     cur = db.execute(
         "INSERT INTO messages(id, chat_id, sender_id, sender_name, ts, text, text_len, kind, status, result_note, "
         "created_at, updated_at, pos) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
         (mid, cid, larkmod.sender_id(m), name, ts, text, len(text or ""), "text" if is_text else "other", status,
-         "small_talk" if status == "skipped" else None, now, now, larkmod.position(m)))
+         why, now, now, larkmod.position(m)))
     res["new"] += int(cur.rowcount == 1 and status == "new")
+    if cur.rowcount == 1 and said:  # 对方的助手常对每条消息都回同一句：同一句话一天只转告一次
+        notes.append(("peer_assistant", "peer_assistant:%s:%d:%s" % (cid, ts // 86400, store.text_hash(said)),
+                      _T["auto"] % (name or "对方", clip(said))))
 
 def _forward(cfg, notes, kind, tag, cid, m, where=None, key_tag=None):
     """白名单外私聊、群里 @我（where 是群名）：只转告机主「谁：前 40 字」，不入库、不起模型。"""
     t = _T
-    body = " ".join(larkmod.message_text(m).split()) if larkmod.is_text(m) else None
-    body = t["attach"] if body is None else body[:PREVIEW] + ("…" if len(body) > PREVIEW else "")
+    body = clip(larkmod.message_text(m)) if larkmod.is_text(m) else t["attach"]
     who = (m.get("sender") if isinstance(m.get("sender"), dict) else {}).get("name") or larkmod.sender_id(m) or "?"
     key_tag = key_tag or tag
     text = t[tag] % ((where, who, body) if tag == "watch" else ((who, where, body) if where else (who, body)))
     notes.append((kind, "%s:%s:%s" % (key_tag, cid, m["message_id"]), text))
+
+def clip(s, n=PREVIEW):  # 合成一行，截到前 n 字
+    s = " ".join(s.split())
+    return s[:n] + ("…" if len(s) > n else "")
 
 def _ignorable(cfg, m, mine=True):  # 已删、机器人或系统消息；mine 为真时机主自己发的也算
     return (bool(m.get("deleted")) or larkmod.sender_type(m) == "app" or m.get("msg_type") == "system"

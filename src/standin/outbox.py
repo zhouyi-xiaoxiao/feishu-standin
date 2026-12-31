@@ -17,6 +17,7 @@ SECOND_READ_GAP_S, PARTIAL_NOTIFY_S, APPROVAL_TTL_S = 600, 7200, 86400  # 两次
 RECON_MAX_PER_ROUND = 5
 RECON_BACKOFF_S = (60, 120, 240, 480, 900)
 NOT_FOUND_NOTE = "可能已延迟送达，先在飞书里看一眼再决定"
+OWNER_ANSWERED = "owner_answered"  # 草稿的 note：机主自己回过了才作废的，不是他丢弃的
 
 def _recon_meta_key(kind, oid):
     return "recon_%s:%s" % (kind, oid)
@@ -310,6 +311,7 @@ def create_approval(db, cfg, clock, draft_id, by):
         d = db.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
         no = (store.current_mode(db, cfg) == "dry-run" and ("dry_run", "演练模式不发送任何消息；先运行 ./standin mode notify")
               or d is None and ("no_draft", "没有草稿 %s" % draft_id)
+              or d["state"] == "dropped" and d["note"] == OWNER_ANSWERED and ("not_open", "你自己回过了，草稿 %s 已作废" % draft_id)
               or d["state"] != "open" and ("not_open", "草稿 %s 已是 %s" % (draft_id, d["state"]))
               or not d["text"] and ("text_gone", "草稿 %s 的正文已过保留期被清理" % draft_id)
               or db.execute("SELECT 1 FROM approvals WHERE draft_id = ? AND state = 'open' AND expires_at > ?",

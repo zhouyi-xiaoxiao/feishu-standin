@@ -1,12 +1,12 @@
 """机主：机器人私聊或口令群里的口令、口令群核对和往口令群发通知、先等机主自己回、本人已回就让路、停机开关。
 
 管：口令读取与四个条件、口令群（免机器人选项下只有机主一个人的群）的独群核对、往群里发消息的唯一出口、发送权限核对、STOP 文件、wait_for_owner_s、三个让路时点（挑批次时看登记的发言、派工人前现读一次会话、发送前再现读一次）、
-派工人前读到的上下文里每条是谁说的（对方、机主本人、助手代发）、「机主名下的消息哪些是助手代发的」、quiet_hours。
+本人回过以后更早的草稿作废、派工人前读到的上下文里每条是谁说的（对方、机主本人、助手代发）、「机主名下的消息哪些是助手代发的」、quiet_hours。
 不管：口令执行里的发送（approve 只写票据，见 outbox.create_approval）、通知的合并和发送（notify）。助手代发的回复也挂在机主名下，当成机主发言会让后面的消息全部让路，
 所以先按 outbox 里记的 sent_msg_id 排除；结果不明、id 还没回填的，按对账窗口内正文哈希一致排除。
 """
 
-import os, re
+import json, os, re
 
 from standin import lark as larkmod, notify, outbox, store, worker
 
@@ -20,6 +20,9 @@ _MAYBE_OURS = ("pending", "sent", "unknown", "sent_unverified", "duplicate", "no
 _T = {"stop": "已停：不再派工人、不再发送。发「开」恢复。", "start": "已恢复。", "send": "草稿 %d 已批准，下一轮发出。",
       "refused": "草稿 %d 没有批准：%s", "dropped": "草稿 %d 已丢弃。", "no_draft": "没有草稿 %d。", "on": "已停",
       "not_open": "草稿 %d 现在是 %s，没有改。", "off": "运行中", "status": "模式 %s；%s；待处理 %d 条；草稿 %d 份；锁住的会话 %d 个。"}
+# 排在机主最后一次发言之前的消息：messages 表查询里的条件。两边都有顺序号时按顺序号比，否则同一分钟的也算在之前
+ANSWERED = ("EXISTS (SELECT 1 FROM owner_activity o WHERE o.chat_id = messages.chat_id AND CASE WHEN messages.pos IS NOT NULL "
+            "AND o.last_pos IS NOT NULL THEN messages.pos < o.last_pos ELSE messages.ts <= o.last_ts END)")
 stopped = lambda cfg: os.path.exists(cfg.stop_path)  # noqa: E731
 wait_over = lambda cfg, first_new_ts, now: now - first_new_ts >= cfg.owner_aware.wait_for_owner_s  # noqa: E731
 commands_due = lambda db, clock: clock.now() - float(store.get_meta(db, "bot_cmds_read_at", 0)) >= RECHECK_MIN_S
@@ -218,21 +221,42 @@ def record_activity(db, chat_id, ts, pos=None):
                (chat_id, ts, pos))
 
 def yield_pending(db, chat_id, now):
-    """把会话里机主发言之前的 new 消息记成 yielded，返回改了几条。两边都有顺序号时按顺序号比，否则同一分钟的也算在之前。"""
+    """把会话里机主发言之前的 new 消息记成 yielded，返回改了几条。"""
     return db.execute("UPDATE messages SET status = 'yielded', updated_at = ? WHERE chat_id = ? AND status = 'new' AND "
-                      "EXISTS (SELECT 1 FROM owner_activity o WHERE o.chat_id = messages.chat_id AND CASE WHEN "
-                      "messages.pos IS NOT NULL AND o.last_pos IS NOT NULL THEN messages.pos < o.last_pos "
-                      "ELSE messages.ts <= o.last_ts END)", (now, chat_id)).rowcount
+                      + ANSWERED, (now, chat_id)).rowcount
 
-def spoke_after(db, cfg, lark, chat_id, after_ts, after_id=None):
+# 这些拒绝码在闸门里都排在现读会话之后：正文起草好以后刚看过，机主还没说话。他正好在看过之后、存草稿之前说的，也算在正文之后
+LOOKED = ("repeat_reply", "claim_done", "owner_status", "wrong_name", "not_live", "missing_scope")
+
+def drop_answered(db):
+    """机主自己回过的：同一个会话里更早的、还挂着等批的草稿作废，返回作废了几份。只动这样的草稿：它答的每一条都排在机主最后一次发言之前，
+    而且正文是在他说话之前起草好的。消息的先后按顺序号比，缺顺序号时同一分钟里的分不清，不动。机主说话的时间只到分钟：同一分钟里存下的草稿，
+    只有 LOOKED 那几种确定起草在他说话之前，别的不动。有批准票据等着执行的留给票据那条路。"""
+    n = 0
+    with store.tx(db):
+        for d in db.execute("SELECT d.*, o.last_ts, o.last_pos FROM drafts d JOIN owner_activity o ON o.chat_id = d.chat_id WHERE d.state = "
+                            "'open' AND d.created_at < o.last_ts - o.last_ts %% 60 + 60 * (d.reason_code IN (%s)) AND NOT EXISTS (SELECT 1 FROM "
+                            "approvals a WHERE a.draft_id = d.id AND a.state = 'open')" % ",".join("?" * len(LOOKED)), LOOKED).fetchall():
+            ids = {d["source_msg_id"], *json.loads(d["covers"] or "[]")}
+            before = db.execute("SELECT count(*) FROM messages WHERE id IN (%s) AND chat_id = ? AND CASE WHEN pos IS NOT NULL AND ? IS NOT "
+                                "NULL THEN pos < ? ELSE ts < ? END" % ",".join("?" * len(ids)), [*ids, d["chat_id"], d["last_pos"],
+                                d["last_pos"], _minute(d["last_ts"])]).fetchone()[0]
+            if before == len(ids):
+                n += db.execute("UPDATE drafts SET state = 'dropped', note = ? WHERE id = ?", (outbox.OWNER_ANSWERED, d["id"])).rowcount
+    return n
+
+def spoke_after(db, cfg, lark, chat_id, after_ts, after_id=None, since=None, seen=None):
     """发送前现读会话：after_id（时间 after_ts）之后机主说过话没有（读不全返回 None）。
-    两条都有顺序号时按顺序号比；否则读到 after_id 时按列表顺序，再不然同一分钟的也算在之后。"""
-    msgs, complete, _ = lark.read_chat(chat_id, after_ts - 60)  # 列表里的时间只到分钟
+    两条都有顺序号时按顺序号比；否则读到 after_id 时按列表顺序，再不然同一分钟的也算在之后。
+    since：从更早的时刻读起。seen：给了 dict 就记下读到的 all（全部）和 later（after_id 之后的），调用方不用再读一次。"""
+    msgs, complete, _ = lark.read_chat(chat_id, (after_ts if since is None else min(since, after_ts)) - 60)  # 列表里的时间只到分钟
     if not complete:
         return None
     idx = next((i + 1 for i, m in enumerate(msgs) if m.get("message_id") == after_id), None)
     ref = larkmod.position(msgs[idx - 1]) if idx else next(iter(db.execute(
         "SELECT pos FROM messages WHERE id = ?", (after_id,)).fetchone() or ()), None)
+    seen = {} if seen is None else seen
+    seen.update(all=msgs, later=[])
     for i, m in enumerate(msgs):
         ts, p = larkmod.parse_time(m.get("create_time")), larkmod.position(m)
         after = (p > ref if p is not None and ref is not None else i >= idx if idx is not None
@@ -240,6 +264,7 @@ def spoke_after(db, cfg, lark, chat_id, after_ts, after_id=None):
         if after and is_owner_speech(db, cfg, chat_id, m, ts):
             record_activity(db, chat_id, ts or after_ts, p)
             return True
+        seen["later"] += [m] * after
     return False
 
 def recent_context(db, cfg, lark, chat_id, batch_ids, n, now):

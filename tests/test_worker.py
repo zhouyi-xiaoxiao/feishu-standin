@@ -177,6 +177,15 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(worker.parse_output("claude", json.dumps(env)))
         self.assertIsNone(worker.parse_output("claude", json.dumps(self.OK)))
 
+    def test_half_an_emoji_before_the_actions_does_not_matter(self):
+        """动作前面的闲话不用也不存，里面有半个表情符号不影响；动作里有才算格式不对。"""
+        for tail, ok in (("", True), (chr(0xD83D), False)):
+            obj = {"actions": [], "note": tail}
+            env = {"type": "result", "result": "想好了 " + chr(0xD83D) + "\n" + json.dumps(obj)}
+            got = worker.parse_output("claude", json.dumps(env))
+            self.assertEqual(got, obj)
+            self.assertEqual(worker.validate(got, {"message_ids": []})[1] != "bad_json", ok)
+
     def test_codex_reads_out_file(self):
         self.assertEqual(worker.parse_output("codex", '{"type":"x"}', json.dumps(self.OK)), self.OK)
         self.assertEqual(worker.parse_output("codex", json.dumps(self.OK), None), self.OK)

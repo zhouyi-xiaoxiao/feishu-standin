@@ -13,6 +13,7 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 CONTEXT_MSGS, MSG_CLIP, PROFILE_CLIP, NOTES_CLIP, OUT_CLIP = 20, 1500, 1500, 800, 1_000_000  # 失控的输出只看末尾
 _SEPS = {c: "\\u%04x" % c for c in (0x85, 0x2028, 0x2029)}  # json.dumps 不转义、str.splitlines 却会断行的字符
 PROMPT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
+PROMPTS = ("core.en.md", "core.zh.md", "frame.json", "p2p.en.md", "p2p.zh.md")  # 会读的全部；update 按它核对文件在不在、变没变
 
 def build_prompt(cfg, batch, context, retry_hint=None):
     """L0 core、L1 p2p、L2 profile_file、L3 notes/<chat_id>.md、退回原因，最后是数据块。
@@ -20,14 +21,12 @@ def build_prompt(cfg, batch, context, retry_hint=None):
     t = json.loads(_static("frame.json"))[cfg.standin.language]
     owner = cfg.owner.name or t["nobody"]
     parts = [_static("%s.%s.md" % (n, cfg.standin.language)) for n in ("core", "p2p")]
-    profile = _read(cfg.agent.profile_file, PROFILE_CLIP) if cfg.agent.profile_file else ""
-    chat = batch.get("chat_id") or ""  # 来自飞书，拼路径前只放行安全字符，防止跳出 notes 目录
-    notes = _read(os.path.join(cfg.notes_dir, chat + ".md"), NOTES_CLIP) if re.fullmatch(r"[\w-]+", chat) else ""
+    profile, notes = _own_files(cfg, batch)
     parts += [t[k] + "\n" + v for k, v in (("profile", profile), ("notes", notes)) if v.strip()]
     parts += [t["retry"].replace("{hint}", str(retry_hint)[:300])] if retry_hint else []
     head = "\n\n".join(p.strip() for p in parts).replace("{owner}", owner)  # 数据块里别人写的「{owner}」不替换
     ids = [str(i) for i in batch.get("message_ids") or [_mid(m) for m in batch.get("messages", [])]]
-    ctx = [(w, m) for w, m in (_who(cfg, x) for x in context or []) if _mid(m) not in ids][-CONTEXT_MSGS:]
+    ctx = _recent(cfg, ids, context)
     ctx = [_line(cfg, m, t, owner, w) for w, m in ctx]
     new = [_line(cfg, m, t, owner, "peer") for m in batch.get("messages", [])]
     # 分隔符随机，消息里伪造不出标记；万一撞上就换一个
@@ -37,6 +36,24 @@ def build_prompt(cfg, batch, context, retry_hint=None):
         .replace("{batch}", mark["batch"]).replace("{owner}", owner)
     lines = [head, "", intro, mark["data"], mark["ctx"]] + ctx + [mark["batch"]] + new + [mark["end"]]
     return "\n".join(lines + [t["todo"].replace("{ids}", ", ".join(ids)), ""])
+
+def _own_files(cfg, batch):
+    """机主自己写的两份：profile_file 和这个会话的备注。"""
+    chat = batch.get("chat_id") or ""  # 来自飞书，拼路径前只放行安全字符，防止跳出 notes 目录
+    return (_read(cfg.agent.profile_file, PROFILE_CLIP) if cfg.agent.profile_file else "",
+            _read(os.path.join(cfg.notes_dir, chat + ".md"), NOTES_CLIP) if re.fullmatch(r"[\w-]+", chat) else "")
+
+def _recent(cfg, ids, context):
+    return [(w, m) for w, m in (_who(cfg, x) for x in context or []) if _mid(m) not in ids][-CONTEXT_MSGS:]
+
+def owner_words(cfg, batch, context):
+    """机主自己说过、写过的话，和提示词里给工人看的同一份：最近聊天里他说的、profile、备注。闸门拿它当依据；对方说的、助手说的不算。"""
+    return [t for t in heard(cfg, batch, context, ("owner",)) + list(_own_files(cfg, batch)) if t.strip()]
+
+def heard(cfg, batch, context, whose=("peer", "owner")):
+    """最近聊天里对方和机主说过的话，只要正文。"""
+    return [str((m.get("text") if "sender_id" in m or "ts" in m else lark.message_text(m)) or "")[:MSG_CLIP]
+            for who, m in _recent(cfg, [str(i) for i in batch.get("message_ids") or []], context) if who in whose]
 
 @functools.lru_cache(maxsize=None)  # 包里自带的提示词文件，一个进程只读一次
 def _static(name):
@@ -94,8 +111,20 @@ def _last_json(text, want):
         i = text.rfind("{", 0, i)
     return None
 
+def _has_surrogate(value):
+    """带 actions 的那个 JSON 里，任何字符串都必须是合法 Unicode，连未知字段和字典键也检查。它前后的闲话不用也不存，不看。"""
+    if isinstance(value, str):
+        return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+    if isinstance(value, dict):
+        return any(_has_surrogate(k) or _has_surrogate(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(_has_surrogate(v) for v in value)
+    return False
+
 def validate(obj, batch):
     """返回 (actions, None) 或 (None, 错误码)。一条消息出现在两个动作里也算 bad_json：不知道该听哪个。"""
+    if _has_surrogate(obj):
+        return None, "bad_json"
     if not isinstance(obj, dict) or not isinstance(obj.get("actions"), list):
         return None, "bad_json"
     ids, out, seen = [str(i) for i in batch.get("message_ids") or []], [], []
@@ -118,7 +147,7 @@ def _s(v):
     return v if isinstance(v, str) else ("" if v is None else json.dumps(v, ensure_ascii=False))
 
 def run_batch(cfg, db, clock, batch, prompt):
-    """起一次工人并等它结束。返回 WorkerResult；counts_attempt = 起来了且不是不可用或停机，loop 据此加 attempts。"""
+    """起一次工人并等它结束。返回 WorkerResult；counts_attempt = 起来了，且不是不可用、停机或临时断线；不算的由 loop 把预记的次数还回去。"""
     conn = db
     try:
         db.execute("SELECT 1")
@@ -144,9 +173,11 @@ def run_batch(cfg, db, clock, batch, prompt):
             # 没拿到合法结果时才看是不是不可用，免得模型正文里碰巧写了「429」被误判
             elif reason := runtimes.unavailable_reason(res.stdout, res.stderr):
                 res.outcome, res.error = "unavailable", reason
+            elif res.exit != 0 and (reason := runtimes.transient_reason(res.stdout, res.stderr, prompt)):
+                res.outcome, res.error = "transient", reason
             else:
                 res.outcome, res.error = ("bad_output", "bad_json") if res.exit == 0 else ("error", f"exit_{res.exit}")
-        res.counts_attempt = res.started and res.outcome not in ("unavailable", "killed")
+        res.counts_attempt = res.started and res.outcome not in ("unavailable", "killed", "transient")
         res.stderr_head, now = store.redact(res.stderr, 4096), clock.now()
         with store.tx(conn):  # 停机时 terminate_running 已经把 outcome 记成 killed，下面不覆盖
             conn.execute("UPDATE runs SET outcome = COALESCE(outcome, ?), ended = ?, exit = ?, duration = ?, "

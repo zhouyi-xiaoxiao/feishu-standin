@@ -1,0 +1,314 @@
+# 「他不在、回来会看」这类没有内容的话。用在三处：自己说过一遍，几个小时里不再说第二遍；对方的 AI 助手只说了这些，就不转告机主；
+# 自己的回复里出现 [later] 里的词，就当作许了以后的事，几个小时后提醒机主一次。前两处要整句都是，第三处出现就算。
+# 比较前先统一写法：转小写，称呼和她、he、she、him、her、his 都写成「他」，「您」写成「你」，空白和标点去掉。
+# 前两处用的时候，「我」和 I 也写成「他」（「告诉我」「让我看」除外），I'm 写成「他 is」。
+# 整句能完全切成下面的词、而且至少有一个 [away] 或 [later] 里的词，才算没有内容；多出一个词表外的字就不算。
+# 所以只收整个的说法，不收单独的「你」「我」「了」「不」「有空」：收了它们，「他看了」「你先看」「他不回来」也会被当成空话。
+# 一行一个，去掉空白后不超过 16 个字符；以 # 开头的行是注释；[节名] 独占一行。
+
+# 现在不在、没空
+[away]
+不在
+还不在
+没在
+不在线
+没在线
+不在电脑前
+不在工位
+不在座位
+不在座位上
+走开了
+离开了
+离开一下
+还没回来
+没回来
+在忙
+正在忙
+还在忙
+在忙别的
+在忙别的事
+手头在忙
+手头有事
+有事
+有点事
+在开会
+正在开会
+还在开会
+在会上
+还在会上
+在休息
+没空
+没空看
+没有空
+没时间
+没时间看
+不方便
+不太方便
+走不开
+抽不开身
+没看消息
+没看到
+没看到消息
+还没看到
+还没看到消息
+看不到消息
+没来得及看
+还没来得及看
+没法回复
+没办法回复
+回复不了
+他 is away
+他's away
+away
+away from 他 desk
+is busy
+busy
+tied up
+in a meeting
+in meetings
+not available
+unavailable
+not around
+offline
+out of office
+can't reply
+hasn't seen this
+haven't seen this
+hasn't seen your message
+haven't seen your message
+isn't back yet
+is not back yet
+
+# 以后会看、会转告
+[later]
+回来后
+回来以后
+回来之后
+回来会
+回来就
+回来再
+等他回来
+忙完
+忙完后
+忙完以后
+忙完了会
+忙完了再
+开完会
+开完会后
+会后
+散会后
+稍后
+稍晚
+晚点
+晚些
+晚些时候
+迟点
+待会
+待会儿
+一会儿
+过会儿
+过一会儿
+等会儿
+看到后
+看到就
+看到消息后
+有空后
+有空会
+有空就
+有空再
+有空的时候
+方便的时候
+尽快回
+尽快回你
+尽快回复
+尽快回复你
+尽快看
+尽快联系你
+转告
+转告他
+转达
+转达给他
+告诉他
+提醒他
+跟他说
+和他说
+让他看
+让他回你
+让他回复你
+让他联系你
+记下
+记下了
+记下来
+记下来了
+later
+when 他 is back
+when 他's back
+when 他 gets back
+when 他 get back
+when 他 returns
+once 他 is back
+once 他's back
+when 他 is free
+once 他 is free
+as soon as 他 can
+as soon as possible
+get back to you
+will reply
+'ll reply
+will respond
+'ll respond
+let 他 know
+tell 他
+pass it on
+pass this on
+
+# 填空的字眼：单独出现时什么也没说
+[filler]
+他
+会
+看
+看看
+看一下
+会看
+会看的
+就看
+再看
+来看
+看消息
+看到消息
+看你的消息
+看到你的消息
+看你的留言
+回你
+回你的
+回复
+回复你
+回复你的
+回消息
+回你消息
+就回你
+就回复你
+再回你
+再回复
+再回复你
+答复你
+给你回复
+给你答复
+给你回消息
+联系你
+联系你的
+再联系你
+跟你联系
+和你联系
+找你
+来找你
+你的消息
+你的留言
+消息
+暂时
+现在
+目前
+这会儿
+这会
+这边
+正在
+还在
+可能
+应该
+估计
+第一时间
+尽快
+到时候
+然后
+等他
+请等他
+等一下
+等他一下
+稍等
+稍等一下
+请稍等
+请稍候
+麻烦稍等
+我会
+我先
+我来
+我已
+我已经
+我帮你
+我会帮你
+我先帮你
+先帮你
+帮你
+我是他的ai助手
+这边是他的ai助手
+已经
+已
+好
+好的
+嗯
+嗯嗯
+哦
+收到
+收到了
+知道了
+明白
+明白了
+了解
+谢谢
+感谢
+多谢
+感谢理解
+谢谢理解
+辛苦了
+不好意思
+抱歉
+放心
+请放心
+你好
+呢
+哈
+啦
+哦
+吧
+啊
+他's
+他 is
+他 will
+他'll
+is
+will
+and
+i'll
+i will
+right now
+at the moment
+currently
+for now
+just now
+now
+soon
+yet
+shortly
+to you
+reply
+reply to you
+respond
+respond to you
+answer
+see it
+see this
+see your message
+read it
+read your message
+take a look
+look at it
+your message
+thanks
+thank you
+got it
+noted
+ok
+okay
+sorry
+hi
+hello
