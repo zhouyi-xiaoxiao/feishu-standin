@@ -5,6 +5,7 @@
 
 from factkit import STATUS, FactGate, score
 from tickkit import TickCase
+from standin import facts
 
 CLAIM = "小周在路上，到了回你。"
 AWAY = "小周暂时不在，回来后会看。"
@@ -19,6 +20,10 @@ class Cases(TickCase):
         got = score("held_out.jsonl", STATUS)
         self.assertEqual(got, {"误拦": (0, 60), "漏拦": (13, 48)})
         self.assertLessEqual(got["误拦"][0] / got["误拦"][1], 0.10)
+
+    def test_words_that_run_into_each_other_are_still_held(self):
+        for text in ("他今早上在开会。", "他今早就在开会了。", "他刚刚才睡着。", "小周刚刚才下飞机。", "他一早上课。", "他正好像在开会。"):
+            self.assertEqual(facts.unfounded(text, "小周", ()), "status", text)
 
 
 class Gate(FactGate):

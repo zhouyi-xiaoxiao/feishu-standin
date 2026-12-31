@@ -123,7 +123,10 @@ def _has_surrogate(value):
 
 def validate(obj, batch):
     """返回 (actions, None) 或 (None, 错误码)。一条消息出现在两个动作里也算 bad_json：不知道该听哪个。"""
-    if _has_surrogate(obj):
+    try:
+        if _has_surrogate(obj):
+            return None, "bad_json"
+    except RecursionError:
         return None, "bad_json"
     if not isinstance(obj, dict) or not isinstance(obj.get("actions"), list):
         return None, "bad_json"
@@ -166,7 +169,10 @@ def run_batch(cfg, db, clock, batch, prompt):
         res.duration = round(clock.monotonic() - t0, 3)
         if res.started and res.outcome != "timeout":
             out_text = _read(spec.out_file, OUT_CLIP) if spec.runtime == "codex" else None
-            obj = parse_output(spec.runtime, res.stdout, out_text) if res.exit == 0 else None
+            try:
+                obj = parse_output(spec.runtime, res.stdout, out_text) if res.exit == 0 else None
+            except RecursionError:
+                obj = None
             if obj is not None:
                 res.actions, res.error = validate(obj, batch)
                 res.outcome = "ok" if res.actions is not None else "bad_output"

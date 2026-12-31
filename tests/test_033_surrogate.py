@@ -1,4 +1,5 @@
 from tickkit import TickCase
+from standin import worker
 
 
 class SurrogateOutput(TickCase):
@@ -12,3 +13,11 @@ class SurrogateOutput(TickCase):
         self.assertEqual(rc, 0)
         self.assertEqual(self.attempts(mid), 1)
         self.assertEqual(self.status(mid), "new")
+
+
+class TooDeep(TickCase):
+    def test_deeply_nested_output_is_bad_json(self):
+        deep = []
+        for _ in range(3000):
+            deep = [deep]
+        self.assertEqual(worker.validate({"actions": [], "extra": deep}, {"message_ids": []}), (None, "bad_json"))

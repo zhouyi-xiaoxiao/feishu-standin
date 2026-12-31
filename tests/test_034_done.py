@@ -30,7 +30,11 @@ class Cases(TickCase):
             self.assertIn(hashlib.sha256(f.read()).hexdigest(), r.read())
 
     def test_no_sentence_is_in_both_halves(self):
-        a, b = ({json.loads(x)["text"] for x in open(os.path.join(CASES, n), encoding="utf-8")} for n in ("written_for.jsonl", "held_out.jsonl"))
+        a, b = [], []
+        for n, texts in (("written_for.jsonl", a), ("held_out.jsonl", b)):
+            with open(os.path.join(CASES, n), encoding="utf-8") as f:
+                texts.extend(json.loads(x)["text"] for x in f)
+        a, b = set(a), set(b)
         self.assertFalse(a & b)
 
     def test_long_text_is_quick(self):
