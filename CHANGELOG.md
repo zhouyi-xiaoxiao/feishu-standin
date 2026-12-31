@@ -12,11 +12,13 @@
 
 ### 升级时注意
 
-用 `git clone` 装的会自动升到这一版，不用做任何事；数据库结构不变，还在演练模式的升级后仍是演练模式。用 live 模式的，升级后草稿会比以前多。助手从 `knowledge_dir` 里查到「某事已完成」再照着说，也会存成草稿，因为程序看不到它查了什么。不想要前两条，在 `[reply]` 下设 `fact_guard = off`。要退回 0.3.3 的，先把配置里 `fact_guard` 这一行删掉（用 0.3.4 新装的，配置里默认就有），旧版不认识这个键，会报错不跑。
+用 `git clone` 装的会自动升到这一版，不用做任何事；数据库结构不变，还在演练模式的升级后仍是演练模式。用 live 模式的，升级后草稿会比以前多。助手从 `knowledge_dir` 里查到「某事已完成」再照着说，也会存成草稿，因为程序看不到它查了什么。不想要前两条，在 `[reply]` 下设 `fact_guard = off`。0.3.2 和 0.3.3 没有单独公开发布，是和 0.3.4 一起发布的。要退回 0.3.1 的，先把配置里 `[reply]` 的 `fact_guard` 和 `[owner_aware]` 的 `remind_after_h` 这两行删掉（用 0.3.4 新装的，配置里默认就有），0.3.1 不认识这两个键，会报错不跑。
+
+- **修复（发布前评审发现）**：回复里连着许多「刚」「也」「现在」这类词（例如「他刚刚刚刚……」）时，检查「有没有依据地说机主近况」的匹配会越算越久，一条这样的回复就能让整轮卡住，所有会话都不处理。现在这类输入很快就能算完，判断结果不变。
 
 五条都只有自动测试，没有在真实账号上验证过。
 
-## 0.3.3（2026-12-31）
+## 0.3.3（2026-12-31，未单独发布，随 0.3.4 一起发布）
 
 - **修复：代理的输出里带半个表情符号时，整轮崩掉**：下一轮又重来，每轮白起一次模型，别的会话也跟着不回。现在算这批消息的一次格式错误，10 分钟后重试，别的会话照常。
 - **修复：每轮都崩在代理途中时，永远不会告诉你**：以前次数是代理跑完才记的，进程被杀、断电就等于没记，消息一轮轮重来。现在起代理之前先记，用完 `max_attempts` 就告诉你「助手没能处理」。没登录、额度用完、你叫停、你自己回了、对方改口这些不算失败的，照旧还回去。
@@ -24,7 +26,7 @@
 
 用 `git clone` 装的会自动升到这一版，不用做任何事；数据库结构不变，发送、闸门和默认配置都没有变，还在演练模式的升级后仍是演练模式。
 
-## 0.3.2（2026-12-31）
+## 0.3.2（2026-12-31，未单独发布，随 0.3.4 一起发布）
 
 - **同样的话不翻来覆去地说**：对方连着问，以前会把「暂时不在，回来后会看」隔几分钟就发一遍。现在这类没有内容的回复，同一个会话 6 小时里只发一遍，换个说法也算；别的话一字不差的最多发两遍，不到 10 个字的短答不算。拦下来的存成草稿（拒绝码 `repeat_reply`），通知里写明对方又说了什么，你批准就发。你在会话里说过话就重新算。
 - **对方也用 AI 助手时不接话**：开头写明「我是某某的 AI 助手」或带「[自动回复]」的消息，不起代理、不回，免得两个助手互相回个没完。带来的内容转告你，同一句话一天只转告一次，只是「在忙、稍后回」就不转告；对方本人随后来问，照常回。
@@ -114,11 +116,13 @@ The first two go by word lists and sentence patterns; they miss things and hold 
 
 #### Upgrade notes
 
-Installs made with `git clone` upgrade by themselves; nothing to do. The database schema is unchanged, and an install in dry-run mode stays in dry-run mode. In live mode, expect more drafts than before. A reply saying something is done because the assistant found it in `knowledge_dir` also becomes a draft, since the program cannot see what it looked up. To turn the first two off, set `fact_guard = off` under `[reply]`. Before going back to 0.3.3, delete the `fact_guard` line from your configuration (a new 0.3.4 install has it by default): the older version does not know that key and refuses to run.
+Installs made with `git clone` upgrade by themselves; nothing to do. The database schema is unchanged, and an install in dry-run mode stays in dry-run mode. In live mode, expect more drafts than before. A reply saying something is done because the assistant found it in `knowledge_dir` also becomes a draft, since the program cannot see what it looked up. To turn the first two off, set `fact_guard = off` under `[reply]`. 0.3.2 and 0.3.3 were not released separately; they are released together with 0.3.4. Before going back to 0.3.1, delete two lines from your configuration: `fact_guard` under `[reply]` and `remind_after_h` under `[owner_aware]` (a new 0.3.4 install has them by default). 0.3.1 does not know these keys and refuses to run.
+
+- **Fixed (found in the pre-release review)**: when a reply repeated words like 刚, 也 or 现在 many times (for example 他刚刚刚刚……), the check for unfounded statements about what the owner is doing could take longer and longer, and one such reply could stall the whole round so that no chat was handled. Such input is now checked quickly, and the results are unchanged.
 
 All five are covered by automated tests only; they have not been verified on a real account.
 
-### 0.3.3 (2026-12-31)
+### 0.3.3 (2026-12-31, not released separately; released together with 0.3.4)
 
 - **Fixed: half an emoji in the agent's output crashed the whole round**, and the next round started over, so every round paid for a model run and no other chat was answered. It now counts as one malformed answer for that batch: retry after 10 minutes, and the other chats go on.
 - **Fixed: a crash in the middle of an agent run was never reported to you**: the attempt used to be counted after the agent had finished, so a killed process or a power cut left no trace and the message came back round after round. It is now counted before the agent starts, and when `max_attempts` is used up you are told. What is not a failure (not logged in, out of quota, you stopped it, you replied yourself, the other person changed their mind) is still given back.
@@ -126,7 +130,7 @@ All five are covered by automated tests only; they have not been verified on a r
 
 Installs made with `git clone` upgrade by themselves; nothing to do. The database schema, sending, the gate and the default settings are unchanged, and an install in dry-run mode stays in dry-run mode.
 
-### 0.3.2 (2026-12-31)
+### 0.3.2 (2026-12-31, not released separately; released together with 0.3.4)
 
 - **No more saying the same thing over and over**: when someone kept asking, standin used to send "he's away, he'll look when he's back" again every few minutes. A reply with no content like this now goes out once per chat in 6 hours, however it is worded. Any other sentence goes out at most twice if repeated word for word; answers shorter than 10 words (or 10 Chinese characters) do not count. What is held back becomes a draft (refusal code `repeat_reply`), and the notice says what the other person wrote, so you can still approve it. Saying anything in the chat yourself starts the count again.
 - **No reply to the other person's AI assistant**: a message that opens with "This is X's AI assistant", "Auto-reply:" or the Chinese equivalents starts no agent and gets no reply, so two assistants cannot keep answering each other. What it carries is forwarded to you, the same line at most once a day; a bare "he's busy, he'll get back to you" is not. When the person writes in their own words, they are answered as usual.
